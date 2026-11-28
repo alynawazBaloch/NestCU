@@ -1,0 +1,40 @@
+# Dependencies
+node_modules/
+backend/node_modules/
+frontend/node_modules/
+
+# Environment files
+.env
+.env.local
+.env*.local
+.env.test
+backend/.env
+backend/.env.test
+backend/.env*.test
+
+# Expo & Build Artifacts
+.expo/
+frontend/.expo/
+dist/
+web-build/
+expo-env.d.ts
+
+# Test outputs & reports
+test-results/
+playwright-report/
+backend/playwright-report/
+backend/test-results/
+
+# Logs & Debug
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+*.log
+
+# Local development uploads
+backend/uploads/
+
+# OS files
+.DS_Store
+Thumbs.db
+.claude/

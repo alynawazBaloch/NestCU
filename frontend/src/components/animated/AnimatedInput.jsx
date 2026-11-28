@@ -1,0 +1,140 @@
+import React, { useState } from 'react';
+import { StyleSheet, TextInput, View, Text } from 'react-native';
+import Animated, { 
+  useSharedValue, 
+  useAnimatedStyle, 
+  withTiming,
+  interpolate,
+} from 'react-native-reanimated';
+import { colors, radii, spacing, typography } from '../../theme';
+import { useAuthStore } from '../../store/authStore';
+
+export default function AnimatedInput({ 
+  label, 
+  value, 
+  onChangeText, 
+  placeholder, 
+  secureTextEntry, 
+  error,
+  style,
+  ...props 
+}) {
+  const [focused, setFocused] = useState(false);
+  const { isDark } = useAuthStore();
+  const focusProgress = useSharedValue(value ? 1 : 0);
+
+  const onFocus = () => {
+    setFocused(true);
+    focusProgress.value = withTiming(1, { duration: 200 });
+  };
+
+  const onBlur = () => {
+    setFocused(false);
+    if (!value) {
+      focusProgress.value = withTiming(0, { duration: 200 });
+    }
+  };
+
+  const inputStyle = useAnimatedStyle(() => {
+    const borderColor = error 
+      ? colors.danger 
+      : withTiming(focused ? colors.primary : (isDark ? colors.glassDarkBorder : colors.glassLightBorder));
+    return {
+      borderColor,
+    };
+  });
+
+  const labelStyle = useAnimatedStyle(() => {
+    const translateY = interpolate(
+      focusProgress.value,
+      [0, 1],
+      [0, -28],
+      'clamp'
+    );
+    const scale = interpolate(
+      focusProgress.value,
+      [0, 1],
+      [1, 0.82],
+      'clamp'
+    );
+    const labelColor = error 
+      ? colors.danger 
+      : (focused ? colors.primary : (isDark ? '#94A3B8' : '#64748B'));
+
+    const labelBgColor = focused || value 
+      ? (isDark ? colors.backgroundGradientDark[0] : '#FFFFFF') 
+      : 'transparent';
+
+    return {
+      transform: [{ translateY }, { scale }],
+      color: labelColor,
+      backgroundColor: labelBgColor,
+    };
+  });
+
+  return (
+    <View style={[styles.container, style]}>
+      <Animated.View style={[
+        styles.inputWrapper, 
+        { backgroundColor: isDark ? 'rgba(30, 41, 59, 0.85)' : 'rgba(255, 255, 255, 0.95)' },
+        inputStyle
+      ]}>
+        {/* Floating Label Container MUST have pointerEvents="none" so taps hit TextInput directly */}
+        <View style={StyleSheet.absoluteFill} pointerEvents="none">
+          <Animated.Text style={[styles.label, labelStyle]}>
+            {label}
+          </Animated.Text>
+        </View>
+        <TextInput
+          value={value}
+          onChangeText={onChangeText}
+          onFocus={onFocus}
+          onBlur={onBlur}
+          secureTextEntry={secureTextEntry}
+          placeholder={focused ? placeholder : ''}
+          placeholderTextColor={isDark ? '#94A3B8' : '#64748B'}
+          style={[
+            styles.input, 
+            { color: isDark ? '#F8FAFC' : '#0F172A' }
+          ]}
+          {...props}
+        />
+      </Animated.View>
+      {error && <Text style={styles.errorText}>{error}</Text>}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    marginBottom: spacing.base,
+  },
+  inputWrapper: {
+    borderWidth: 1.5,
+    borderRadius: radii.md,
+    height: 56,
+    paddingHorizontal: spacing.base,
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  label: {
+    position: 'absolute',
+    left: spacing.base,
+    top: 17,
+    ...typography.body,
+    paddingHorizontal: 4,
+    zIndex: 1,
+  },
+  input: {
+    height: '100%',
+    ...typography.bodyLarge,
+    paddingTop: 10,
+    fontWeight: '500',
+  },
+  errorText: {
+    ...typography.bodySmall,
+    color: colors.danger,
+    marginTop: spacing.xs,
+    marginLeft: spacing.xs,
+  },
+});

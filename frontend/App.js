@@ -1,0 +1,55 @@
+import React, { useEffect } from 'react';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { NavigationContainer } from '@react-navigation/native';
+import { useFonts, Inter_400Regular, Inter_500Medium, Inter_600SemiBold, Inter_700Bold } from '@expo-google-fonts/inter';
+import { JetBrainsMono_400Regular } from '@expo-google-fonts/jetbrains-mono';
+import RootNavigator from './src/navigation/RootNavigator';
+import { ActivityIndicator, View } from 'react-native';
+
+import { SocketProvider } from './src/context/SocketContext';
+import { TabBarScrollProvider } from './src/context/TabBarScrollContext';
+import { navigationRef } from './src/utils/navigationRef';
+import { setupPushNotificationListeners } from './src/utils/pushNotifications';
+import AppConfigGate from './src/components/system/AppConfigGate';
+
+export default function App() {
+  const [fontsLoaded] = useFonts({
+    'Inter-Regular': Inter_400Regular,
+    'Inter-Medium': Inter_500Medium,
+    'Inter-SemiBold': Inter_600SemiBold,
+    'Inter-Bold': Inter_700Bold,
+    'JetBrainsMono-Regular': JetBrainsMono_400Regular,
+  });
+
+  useEffect(() => {
+    const cleanup = setupPushNotificationListeners();
+    return () => {
+      if (cleanup) cleanup();
+    };
+  }, []);
+
+  if (!fontsLoaded) {
+    return (
+      <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#F8FAFC' }}>
+        <ActivityIndicator size="large" color="#2563EB" />
+      </View>
+    );
+  }
+
+  return (
+    <GestureHandlerRootView style={{ flex: 1 }}>
+      <SafeAreaProvider>
+        <AppConfigGate>
+          <SocketProvider>
+            <TabBarScrollProvider>
+              <NavigationContainer ref={navigationRef}>
+                <RootNavigator />
+              </NavigationContainer>
+            </TabBarScrollProvider>
+          </SocketProvider>
+        </AppConfigGate>
+      </SafeAreaProvider>
+    </GestureHandlerRootView>
+  );
+}

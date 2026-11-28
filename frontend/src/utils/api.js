@@ -1,0 +1,200 @@
+import axios from 'axios';
+import Constants from 'expo-constants';
+import { Platform, NativeModules } from 'react-native';
+import { getToken, saveToken } from './secureStore';
+import { useAuthStore } from '../store/authStore';
+import { navigationRef, resetTo } from './navigationRef';
+
+// Current host machine IP on local Wi-Fi network (fallback)
+const LOCAL_WIFI_IP = '192.168.100.12';
+
+const isUsableLanHost = (host) => {
+  if (!host || host === 'localhost' || host === '127.0.0.1') return false;
+  // Expo/public tunnel hosts only proxy Metro (port 8081), not the local backend on port 5000
+  return !/\.(expo\.app|exp\.direct|ngrok\.io|ngrok-free\.app|trycloudflare\.com|loca\.lt)$/i.test(host);
+};
+
+// Detect host dynamically: prioritize EXPO_PUBLIC_API_URL, with LAN detection in __DEV__
+const getBaseUrl = () => {
+  // 1. Prioritize explicit environment variable (required for production/preview release builds)
+  if (process.env.EXPO_PUBLIC_API_URL) {
+    const raw = process.env.EXPO_PUBLIC_API_URL.trim().replace(/\/+$/, '');
+    return raw.endsWith('/api') ? raw : `${raw}/api`;
+  }
+
+  // 2. Web local dev
+  if (Platform.OS === 'web') {
+    return 'http://localhost:5000/api';
+  }
+
+  // 3. Dynamic LAN detection ONLY when running in local development mode (__DEV__)
+  if (__DEV__) {
+    try {
+      const hostUri = Constants.expoConfig?.hostUri || Constants.manifest2?.extra?.expoGo?.debuggerHost || Constants.manifest?.debuggerHost;
+      if (hostUri) {
+        const host = hostUri.split(':')[0];
+        if (isUsableLanHost(host)) {
+          return `http://${host}:5000/api`;
+        }
+      }
+    } catch (e) {
+      // ignore
+    }
+
+    try {
+      const scriptURL = NativeModules.SourceCode?.scriptURL;
+      if (scriptURL) {
+        const host = scriptURL.split('://')[1]?.split(':')[0];
+        if (isUsableLanHost(host)) {
+          return `http://${host}:5000/api`;
+        }
+      }
+    } catch (e) {
+      // Fallback if NativeModules is unreadable
+    }
+
+    return `http://${LOCAL_WIFI_IP}:5000/api`;
+  }
+
+  // 4. Fallback in production build if env was missing
+  return 'https://nestcu-backend.onrender.com/api';
+};
+
+const API_URL = getBaseUrl();
+
+const api = axios.create({
+  baseURL: API_URL,
+  timeout: 12000,
+  headers: {
+    'Content-Type': 'application/json',
+  },
+});
+
+// Request interceptor to add access token
+api.interceptors.request.use(
+  async (config) => {
+    const accessToken = await getToken('nestcu_access_token');
+    if (accessToken) {
+      config.headers.Authorization = `Bearer ${accessToken}`;
+    }
+    return config;
+  },
+  (error) => {
+    return Promise.reject(error);
+  }
+);
+
+// Response interceptor to handle auto token refresh
+let isRefreshing = false;
+let failedQueue = [];
+
+const processQueue = (error, token = null) => {
+  failedQueue.forEach((prom) => {
+    if (error) {
+      prom.reject(error);
+    } else {
+      prom.resolve(token);
+    }
+  });
+  failedQueue = [];
+};
+
+const AUTH_ENDPOINTS = [
+  '/auth/login',
+  '/auth/register',
+  '/auth/refresh-token',
+  '/auth/verify-otp',
+  '/auth/resend-otp',
+  '/auth/forgot-password',
+  '/auth/reset-password',
+];
+
+const handleInvalidSession = async (originalRequest) => {
+  const { clearAuth } = useAuthStore.getState();
+  await clearAuth();
+
+  const skipRedirect = Boolean(originalRequest?.headers?.['X-Skip-Auth-Redirect']);
+  const currentRoute = navigationRef.isReady() ? navigationRef.getCurrentRoute()?.name : null;
+  if (!skipRedirect && currentRoute !== 'Splash' && currentRoute !== 'Login') {
+    resetTo('Login');
+  }
+};
+
+api.interceptors.response.use(
+  (response) => response,
+  async (error) => {
+    const originalRequest = error.config || {};
+    const requestUrl = originalRequest.url || '';
+    const isAuthEndpoint = AUTH_ENDPOINTS.some((endpoint) => requestUrl.includes(endpoint));
+
+    if (error.response && error.response.status === 401 && !isAuthEndpoint) {
+      const errorCode = error.response.data?.code;
+
+      // Attempt single-flight refresh only when access token expired and request hasn't been retried
+      if (errorCode === 'TOKEN_EXPIRED' && !originalRequest._retry) {
+        if (isRefreshing) {
+          return new Promise((resolve, reject) => {
+            failedQueue.push({ resolve, reject });
+          })
+            .then((token) => {
+              originalRequest.headers.Authorization = `Bearer ${token}`;
+              return api(originalRequest);
+            })
+            .catch((err) => Promise.reject(err));
+        }
+
+        originalRequest._retry = true;
+        isRefreshing = true;
+
+        try {
+          const refreshToken = await getToken('nestcu_refresh_token');
+          if (!refreshToken) {
+            const noTokenErr = new Error('No refresh token available');
+            noTokenErr.isMissingRefreshToken = true;
+            throw noTokenErr;
+          }
+
+          // Call the refresh endpoint directly from axios to avoid interceptor loop
+          const response = await axios.post(`${API_URL}/auth/refresh-token`, {
+            token: refreshToken,
+          });
+
+          const { accessToken, refreshToken: newRefreshToken } = response.data;
+
+          await saveToken('nestcu_access_token', accessToken);
+          await saveToken('nestcu_refresh_token', newRefreshToken);
+
+          api.defaults.headers.common['Authorization'] = `Bearer ${accessToken}`;
+          originalRequest.headers['Authorization'] = `Bearer ${accessToken}`;
+
+          processQueue(null, accessToken);
+          isRefreshing = false;
+
+          return api(originalRequest);
+        } catch (refreshError) {
+          processQueue(refreshError, null);
+          isRefreshing = false;
+
+          // Network errors are not logout: only clear auth on real 401/403 or missing refresh token.
+          const isAuthRejection =
+            refreshError.isMissingRefreshToken ||
+            (refreshError.response && (refreshError.response.status === 401 || refreshError.response.status === 403));
+
+          if (isAuthRejection) {
+            await handleInvalidSession(originalRequest);
+          }
+
+          return Promise.reject(refreshError);
+        }
+      }
+
+      // Non-expired 401 (e.g., INVALID_TOKEN, TOKEN_REVOKED, or retried request still 401): clear invalid session
+      await handleInvalidSession(originalRequest);
+    }
+
+    return Promise.reject(error);
+  }
+);
+
+export default api;
+export { API_URL, getBaseUrl };

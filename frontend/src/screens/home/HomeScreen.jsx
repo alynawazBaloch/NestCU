@@ -1,0 +1,726 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { 
+  StyleSheet, 
+  View, 
+  Text, 
+  TextInput, 
+  ScrollView, 
+  RefreshControl, 
+  TouchableOpacity, 
+  Dimensions, 
+  FlatList,
+  Modal,
+  Image,
+  ActivityIndicator
+} from 'react-native';
+import Animated, { 
+  useSharedValue, 
+  useAnimatedStyle, 
+  interpolate, 
+  FadeInDown,
+  FadeInRight
+} from 'react-native-reanimated';
+import { Feather } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
+import { colors, typography, spacing, radii, shadows } from '../../theme';
+import { useAuthStore } from '../../store/authStore';
+import { useTabBarScroll } from '../../context/TabBarScrollContext';
+import api from '../../utils/api';
+import { triggerHaptic } from '../../utils/haptics';
+import SkeletonShimmer from '../../components/animated/SkeletonShimmer';
+import GlassCard from '../../components/glass/GlassCard';
+import FilterChip from '../../components/animated/FilterChip';
+import AnimatedButton from '../../components/animated/AnimatedButton';
+import PillSearchBar from '../../components/common/PillSearchBar';
+import ShowcaseCard from '../../components/common/ShowcaseCard';
+import NotificationBell from '../../components/common/NotificationBell';
+
+const { width: SCREEN_WIDTH } = Dimensions.get('window');
+
+export default function HomeScreen({ navigation }) {
+  const { user } = useAuthStore();
+  const { handleTabBarScroll } = useTabBarScroll();
+  const [refreshing, setRefreshing] = useState(false);
+  const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState(null);
+  const [recentListings, setRecentListings] = useState([]);
+  const [loadingListings, setLoadingListings] = useState(true);
+  const [selectedCategory, setSelectedCategory] = useState('Most Viewed');
+  const [savedItemIds, setSavedItemIds] = useState(new Set());
+  const [avatarError, setAvatarError] = useState(false);
+  const searchDebounceTimeout = useRef(null);
+
+  useEffect(() => {
+    setAvatarError(false);
+  }, [user?.avatarUrl]);
+
+  const scrollY = useSharedValue(0);
+
+  const fetchHomeData = async () => {
+    setLoadingListings(true);
+    try {
+      const response = await api.get('/home/recent-listings');
+      setRecentListings(response.data.listings || []);
+    } catch (e) {
+      if (e?.response?.status !== 401) {
+        console.warn('Home listings fetch error:', e?.message || e);
+      }
+    } finally {
+      setLoadingListings(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchHomeData();
+  }, []);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    await fetchHomeData();
+    setRefreshing(false);
+  };
+
+  const handleToggleSave = (id) => {
+    setSavedItemIds(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  };
+
+  // Search logic
+  const handleSearch = (text) => {
+    setSearchQuery(text);
+    if (searchDebounceTimeout.current) {
+      clearTimeout(searchDebounceTimeout.current);
+    }
+
+    if (!text.trim()) {
+      setSearchResults(null);
+      return;
+    }
+
+    searchDebounceTimeout.current = setTimeout(async () => {
+      try {
+        const response = await api.get(`/home/search?q=${encodeURIComponent(text)}`);
+        setSearchResults(response.data);
+      } catch (err) {
+        if (err?.response?.status !== 401) {
+          console.warn('Home search error:', err?.message || err);
+        }
+      }
+    }, 300);
+  };
+
+  const clearSearch = () => {
+    setSearchQuery('');
+    setSearchResults(null);
+  };
+
+  const handleScroll = (event) => {
+    scrollY.value = event.nativeEvent.contentOffset.y;
+    handleTabBarScroll(event);
+  };
+
+  const firstName = user?.name ? user.name.split(' ')[0] : 'Student';
+
+  // Category filter tabs
+  const categories = ['Most Viewed', 'Nearby', 'Rides', 'Hostels', 'Books', 'Tech'];
+
+  // Filtered popular showcase items
+  const getFilteredShowcaseItems = () => {
+    if (recentListings.length === 0) {
+      return [];
+    }
+
+    if (selectedCategory === 'Most Viewed' || selectedCategory === 'Nearby') {
+      return recentListings.map(item => ({
+        ...item,
+        title: item.title || item.name || 'Campus Listing',
+        subtitle: item.subtitle || item.from?.address || item.author || 'COMSATS Attock',
+        location: item.location || item.from?.address || item.city || 'COMSATS Attock',
+        price: item.price !== undefined ? item.price : (item.exchangeOnly ? 'Exchange' : 0),
+        rating: 4.9,
+        tag: item.tag || (item.type ? item.type.charAt(0).toUpperCase() + item.type.slice(1) : 'Listing'),
+        imageUrl: item.imageUrl || item.coverPhoto || item.photos?.[0] || 'https://images.unsplash.com/photo-1555854877-bab0e564b8d5?w=800&q=80'
+      }));
+    }
+
+    const typeMap = {
+      'Rides': 'ride',
+      'Hostels': 'hostel',
+      'Books': 'book',
+      'Tech': 'tech'
+    };
+    const targetType = typeMap[selectedCategory];
+    return recentListings
+      .filter(item => item.type === targetType)
+      .map(item => ({
+        ...item,
+        title: item.title || item.name || 'Campus Listing',
+        subtitle: item.subtitle || item.from?.address || item.author || 'COMSATS Attock',
+        location: item.location || item.from?.address || item.city || 'COMSATS Attock',
+        price: item.price !== undefined ? item.price : (item.exchangeOnly ? 'Exchange' : 0),
+        rating: 4.9,
+        tag: item.tag || (item.type ? item.type.charAt(0).toUpperCase() + item.type.slice(1) : 'Listing'),
+        imageUrl: item.imageUrl || item.coverPhoto || item.photos?.[0] || 'https://images.unsplash.com/photo-1555854877-bab0e564b8d5?w=800&q=80'
+      }));
+  };
+
+  const showcaseItems = getFilteredShowcaseItems();
+
+  return (
+    <View style={styles.container}>
+      {/* Top Header - Matching "Hi, David 👋 / Explore the world" with circular avatar */}
+      <View style={styles.header}>
+        <View style={styles.headerLeft}>
+          <View style={styles.greetingRow}>
+            <Text style={styles.greetingName}>Hi, {firstName}</Text>
+            <Text style={styles.waveEmoji}>👋</Text>
+          </View>
+          <Text style={styles.greetingSub}>Explore the campus</Text>
+        </View>
+
+        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+          <NotificationBell style={{ marginRight: 8 }} />
+          <TouchableOpacity 
+            style={styles.avatarButton} 
+            activeOpacity={0.85}
+            onPress={() => navigation.navigate('Profile')}
+          >
+            {user?.avatarUrl && !user.avatarUrl.includes('/mock_') && !avatarError ? (
+              <Image
+                source={{ uri: user.avatarUrl }}
+                style={styles.avatarImage}
+                onError={() => setAvatarError(true)}
+              />
+            ) : (
+              <View style={styles.avatarPlaceholder}>
+                <Text style={styles.avatarLetter}>{firstName.charAt(0).toUpperCase()}</Text>
+              </View>
+            )}
+            <View style={styles.onlineDot} />
+          </TouchableOpacity>
+        </View>
+      </View>
+
+      <ScrollView
+        contentContainerStyle={styles.scrollContainer}
+        showsVerticalScrollIndicator={false}
+        onScroll={handleScroll}
+        scrollEventThrottle={16}
+        keyboardShouldPersistTaps="handled"
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor="#181A1F" />
+        }
+      >
+        {/* Pill Search Bar with Inline Filter Button */}
+        <View style={styles.searchSection}>
+          <PillSearchBar
+            value={searchQuery}
+            onChangeText={handleSearch}
+            onFilterPress={() => setShowCommandPalette(true)}
+            placeholder="Search places, rides, books..."
+          />
+        </View>
+
+        {/* Section: Popular Places / Listings */}
+        <View style={styles.sectionHeaderRow}>
+          <Text style={styles.sectionTitle}>Popular places</Text>
+          <TouchableOpacity onPress={() => setShowCommandPalette(true)}>
+            <Text style={styles.viewAllText}>View all</Text>
+          </TouchableOpacity>
+        </View>
+
+        {/* Segmented Pill Category Filter Chips */}
+        <ScrollView 
+          horizontal 
+          showsHorizontalScrollIndicator={false} 
+          contentContainerStyle={styles.categoriesScroll}
+        >
+          {categories.map(cat => (
+            <FilterChip
+              key={cat}
+              label={cat}
+              selected={selectedCategory === cat}
+              onPress={() => setSelectedCategory(cat)}
+            />
+          ))}
+        </ScrollView>
+
+        {/* Horizontal Showcase Cards Carousel (Mount Fuji & Andes Style) */}
+        {loadingListings ? (
+          <View style={styles.skeletonCarousel}>
+            <SkeletonShimmer width={240} height={300} style={{ borderRadius: 24 }} />
+            <SkeletonShimmer width={240} height={300} style={{ borderRadius: 24 }} />
+          </View>
+        ) : showcaseItems.length === 0 ? (
+          <View style={styles.emptyCard}>
+            <Text style={styles.emptyText}>No listings found in {selectedCategory}.</Text>
+          </View>
+        ) : (
+          <FlatList
+            data={showcaseItems}
+            keyExtractor={(item) => item._id}
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.showcaseCarousel}
+            renderItem={({ item, index }) => (
+              <Animated.View entering={FadeInRight.delay(index * 60).springify()}>
+                <ShowcaseCard
+                  title={item.title}
+                  subtitle={item.subtitle}
+                  location={item.location}
+                  imageUrl={item.imageUrl}
+                  rating={item.rating}
+                  price={item.price}
+                  tag={item.tag}
+                  isSaved={savedItemIds.has(item._id)}
+                  onSavePress={() => handleToggleSave(item._id)}
+                  onPress={() => {
+                    if (item.type === 'book') navigation.navigate('BookDetail', { id: item._id });
+                    else if (item.type === 'hostel') navigation.navigate('HostelDetail', { id: item._id });
+                    else if (item.type === 'ride') navigation.navigate('RideDetail', { id: item._id });
+                    else if (item.type === 'tech') navigation.navigate('TechItemDetail', { id: item._id });
+                    else navigation.navigate('BookMarketplace');
+                  }}
+                  style={{ marginRight: 16 }}
+                />
+              </Animated.View>
+            )}
+          />
+        )}
+
+        {/* Quick Hub Hub Navigation Grid with Dark Action Buttons */}
+        <View style={styles.hubSection}>
+          <Text style={styles.sectionTitle}>Campus Services</Text>
+
+          <View style={styles.hubGrid}>
+            {/* Rides Hub Card */}
+            <View style={styles.hubCard}>
+              <View style={styles.hubHeader}>
+                <View style={[styles.hubIconBadge, { backgroundColor: '#DBEAFE' }]}>
+                  <Feather name="navigation" size={20} color={colors.primary} />
+                </View>
+                <Text style={styles.hubCardTag}>Daily Commute</Text>
+              </View>
+              <Text style={styles.hubCardTitle}>Campus Rides</Text>
+              <Text style={styles.hubCardSub}>Find student carpools or offer empty seats on your route</Text>
+              <AnimatedButton
+                title="Book Ride"
+                icon="arrow-right"
+                variant="dark"
+                onPress={() => navigation.navigate('RidesHome')}
+                style={{ marginTop: spacing.md }}
+              />
+            </View>
+
+            {/* Hostels Hub Card */}
+            <View style={styles.hubCard}>
+              <View style={styles.hubHeader}>
+                <View style={[styles.hubIconBadge, { backgroundColor: '#F3E8FF' }]}>
+                  <Feather name="home" size={20} color="#9333EA" />
+                </View>
+                <Text style={styles.hubCardTag}>Verified Rooms</Text>
+              </View>
+              <Text style={styles.hubCardTitle}>Student Hostels</Text>
+              <Text style={styles.hubCardSub}>Compare verified hostels and schedule physical visits</Text>
+              <AnimatedButton
+                title="Find Hostel"
+                icon="arrow-right"
+                variant="dark"
+                onPress={() => navigation.navigate('HostelList')}
+                style={{ marginTop: spacing.md }}
+              />
+            </View>
+
+            {/* Books & Tech Cards in 2 columns */}
+            <View style={styles.miniHubRow}>
+              <TouchableOpacity 
+                style={styles.miniHubCard}
+                activeOpacity={0.88}
+                onPress={() => navigation.navigate('BookMarketplace')}
+              >
+                <View style={[styles.hubIconBadge, { backgroundColor: '#FEF3C7' }]}>
+                  <Feather name="book-open" size={18} color="#D97706" />
+                </View>
+                <Text style={styles.miniHubTitle}>Books Market</Text>
+                <Text style={styles.miniHubSub}>Buy, sell or trade course sets</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity 
+                style={styles.miniHubCard}
+                activeOpacity={0.88}
+                onPress={() => navigation.navigate('TechMarketplace')}
+              >
+                <View style={[styles.hubIconBadge, { backgroundColor: '#D1FAE5' }]}>
+                  <Feather name="cpu" size={18} color="#059669" />
+                </View>
+                <Text style={styles.miniHubTitle}>Tech Resale</Text>
+                <Text style={styles.miniHubSub}>Laptops, calculators & gear</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </ScrollView>
+
+      {/* ⌘K Command Palette Overlay Modal */}
+      <Modal
+        visible={showCommandPalette}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setShowCommandPalette(false)}
+      >
+        <View style={styles.cmdOverlay}>
+          <GlassCard style={styles.cmdCard}>
+            <View style={styles.cmdHeader}>
+              <Feather name="search" size={20} color="#181A1F" style={{ marginRight: 10 }} />
+              <TextInput
+                style={styles.cmdInput}
+                placeholder="Type to search NestCU campus..."
+                placeholderTextColor={colors.textMuted}
+                value={searchQuery}
+                onChangeText={handleSearch}
+                autoFocus
+              />
+              <TouchableOpacity onPress={() => setShowCommandPalette(false)}>
+                <Feather name="x" size={20} color={colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView style={styles.cmdResultsScroll}>
+              {!searchQuery ? (
+                <View style={{ gap: spacing.sm }}>
+                  <Text style={styles.cmdSectionHeader}>Quick Navigation</Text>
+                  {[
+                    { label: 'Campus Rides Hub', screen: 'RidesHome', icon: 'navigation' },
+                    { label: 'Verified Student Hostels', screen: 'HostelList', icon: 'home' },
+                    { label: 'Books & Bundles Marketplace', screen: 'BookMarketplace', icon: 'book' },
+                    { label: 'Tech & Gadgets Resale', screen: 'TechMarketplace', icon: 'cpu' },
+                    { label: 'FYP & Study Groups Hub', screen: 'AcademicHub', icon: 'award' },
+                  ].map((shortcut) => (
+                    <TouchableOpacity
+                      key={shortcut.screen}
+                      style={styles.shortcutRow}
+                      onPress={() => {
+                        setShowCommandPalette(false);
+                        navigation.navigate(shortcut.screen);
+                      }}
+                    >
+                      <Feather name={shortcut.icon} size={16} color="#181A1F" style={{ marginRight: 12 }} />
+                      <Text style={styles.shortcutText}>{shortcut.label}</Text>
+                      <Feather name="arrow-right" size={16} color={colors.textMuted} />
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              ) : searchResults ? (
+                Object.keys(searchResults).map((module) => {
+                  const items = searchResults[module];
+                  if (!items || items.length === 0) return null;
+
+                  const getModuleDetails = () => {
+                    switch (module) {
+                      case 'rides': return { icon: 'navigation', title: 'Rides', label: (i) => `${i.from?.address || i.from} -> ${i.to?.address || i.to}`, screen: 'RideDetail' };
+                      case 'hostels': return { icon: 'home', title: 'Hostels', label: (i) => i.name, screen: 'HostelDetail' };
+                      case 'books': return { icon: 'book', title: 'Books', label: (i) => i.title, screen: 'BookDetail' };
+                      case 'tech': return { icon: 'cpu', title: 'Tech', label: (i) => i.name, screen: 'TechItemDetail' };
+                    }
+                  };
+
+                  const details = getModuleDetails();
+
+                  return (
+                    <View key={module} style={{ marginBottom: spacing.base }}>
+                      <Text style={styles.cmdSectionHeader}>{details.title}</Text>
+                      {items.map((item) => (
+                        <TouchableOpacity
+                          key={item._id}
+                          style={styles.searchResultItem}
+                          onPress={() => {
+                            setShowCommandPalette(false);
+                            clearSearch();
+                            navigation.navigate(details.screen, { id: item._id });
+                          }}
+                        >
+                          <Feather name={details.icon} size={16} color="#181A1F" style={{ marginRight: 10 }} />
+                          <Text style={styles.searchResultLabel}>{details.label(item)}</Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                  );
+                })
+              ) : (
+                <ActivityIndicator size="small" color="#181A1F" style={{ marginVertical: 20 }} />
+              )}
+            </ScrollView>
+          </GlassCard>
+        </View>
+      </Modal>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1, backgroundColor: '#FFFFFF' },
+  header: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 20,
+    paddingTop: 54,
+    paddingBottom: 16,
+    backgroundColor: '#FFFFFF',
+  },
+  headerLeft: {
+    gap: 2,
+  },
+  greetingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  greetingName: {
+    fontSize: 24,
+    fontWeight: '800',
+    color: '#181A1F',
+    letterSpacing: -0.5,
+  },
+  waveEmoji: {
+    fontSize: 22,
+  },
+  greetingSub: {
+    fontSize: 14,
+    color: '#94A3B8',
+    fontWeight: '500',
+  },
+  avatarButton: {
+    position: 'relative',
+  },
+  avatarImage: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    borderWidth: 2,
+    borderColor: '#E2E8F0',
+  },
+  avatarPlaceholder: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 2,
+    borderColor: '#E2E8F0',
+  },
+  avatarLetter: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: '#181A1F',
+  },
+  onlineDot: {
+    position: 'absolute',
+    bottom: 2,
+    right: 2,
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    backgroundColor: '#10B981',
+    borderWidth: 2,
+    borderColor: '#FFFFFF',
+  },
+  scrollContainer: {
+    paddingBottom: 118,
+  },
+  searchSection: {
+    paddingHorizontal: 20,
+    marginTop: 8,
+    marginBottom: 20,
+  },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 20,
+    marginBottom: 14,
+  },
+  sectionTitle: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: '#181A1F',
+    letterSpacing: -0.3,
+  },
+  viewAllText: {
+    fontSize: 13,
+    color: '#94A3B8',
+    fontWeight: '600',
+  },
+  categoriesScroll: {
+    paddingHorizontal: 20,
+    paddingBottom: 16,
+  },
+  showcaseCarousel: {
+    paddingHorizontal: 20,
+    paddingBottom: 10,
+  },
+  skeletonCarousel: {
+    flexDirection: 'row',
+    gap: 16,
+    paddingHorizontal: 20,
+  },
+  emptyCard: {
+    marginHorizontal: 20,
+    padding: 24,
+    backgroundColor: '#F8FAFC',
+    borderRadius: 20,
+    alignItems: 'center',
+  },
+  emptyText: {
+    fontSize: 13,
+    color: '#94A3B8',
+  },
+  hubSection: {
+    marginTop: 28,
+    paddingHorizontal: 20,
+  },
+  hubGrid: {
+    marginTop: 14,
+    gap: 14,
+  },
+  hubCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 22,
+    padding: 20,
+    borderWidth: 1.5,
+    borderColor: '#E2E8F0',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.05,
+    shadowRadius: 10,
+    elevation: 2,
+  },
+  hubHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 10,
+  },
+  hubIconBadge: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  hubCardTag: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#94A3B8',
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+  },
+  hubCardTitle: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: '#181A1F',
+    marginBottom: 4,
+  },
+  hubCardSub: {
+    fontSize: 13,
+    color: '#64748B',
+    lineHeight: 18,
+  },
+  miniHubRow: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  miniHubCard: {
+    flex: 1,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 20,
+    padding: 16,
+    borderWidth: 1.5,
+    borderColor: '#E2E8F0',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.04,
+    shadowRadius: 6,
+    elevation: 1,
+    gap: 6,
+  },
+  miniHubTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: '#181A1F',
+    marginTop: 4,
+  },
+  miniHubSub: {
+    fontSize: 11,
+    color: '#64748B',
+    lineHeight: 14,
+  },
+  cmdOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.75)',
+    padding: 20,
+    justifyContent: 'center',
+  },
+  cmdCard: {
+    borderRadius: 24,
+    padding: 18,
+    maxHeight: '80%',
+    backgroundColor: '#FFFFFF',
+  },
+  cmdHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#E2E8F0',
+  },
+  cmdInput: {
+    flex: 1,
+    fontSize: 15,
+    color: '#181A1F',
+    fontWeight: '600',
+  },
+  cmdResultsScroll: {
+    marginTop: 14,
+  },
+  cmdSectionHeader: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#94A3B8',
+    textTransform: 'uppercase',
+    letterSpacing: 0.6,
+    marginBottom: 8,
+  },
+  shortcutRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 10,
+    borderBottomWidth: 0.5,
+    borderBottomColor: '#F1F5F9',
+  },
+  shortcutText: {
+    flex: 1,
+    fontSize: 14,
+    color: '#181A1F',
+    fontWeight: '600',
+  },
+  searchResultItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 10,
+  },
+  searchResultLabel: {
+    fontSize: 14,
+    color: '#181A1F',
+    fontWeight: '500',
+  },
+});

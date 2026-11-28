@@ -1,0 +1,989 @@
+const express = require('express');
+const router = express.Router();
+const mongoose = require('mongoose');
+const bcrypt = require('bcrypt');
+const crypto = require('crypto');
+const { protect } = require('../middleware/auth.middleware');
+const upload = require('../middleware/upload.middleware');
+const { uploadImageBuffer, deleteCloudinaryImage } = require('../services/cloudinary.service');
+const { createAppNotification } = require('../services/push.service');
+
+const User = require('../models/User');
+const Ride = require('../models/Ride');
+const RideRequest = require('../models/RideRequest');
+const Hostel = require('../models/Hostel');
+const Book = require('../models/Book');
+const TechItem = require('../models/TechItem');
+const FYPPost = require('../models/FYPPost');
+const CodingQuestion = require('../models/CodingQuestion');
+const StudyResource = require('../models/StudyResource');
+const Review = require('../models/Review');
+const BannedEmail = require('../models/BannedEmail');
+const StudyGroup = require('../models/StudyGroup');
+const Conversation = require('../models/Conversation');
+const SavedSearch = require('../models/SavedSearch');
+const Notification = require('../models/Notification');
+
+// Pakistani phone regex and normalizer
+const isValidPakistaniPhone = (val) => {
+  if (typeof val !== 'string') return false;
+  const cleaned = val.trim();
+  return /^((\+92|92)?3[0-9]{2}-?[0-9]{7}|03[0-9]{2}-?[0-9]{7})$/.test(cleaned);
+};
+
+const normalizePakistaniPhone = (val) => {
+  if (!val || typeof val !== 'string') return '';
+  const digits = val.replace(/\D/g, '');
+  if (digits.startsWith('923') && digits.length === 12) {
+    return '0' + digits.slice(2, 4) + '-' + digits.slice(4);
+  }
+  if (digits.startsWith('03') && digits.length === 11) {
+    return digits.slice(0, 4) + '-' + digits.slice(4);
+  }
+  if (digits.startsWith('3') && digits.length === 10) {
+    return '0' + digits.slice(0, 3) + '-' + digits.slice(3);
+  }
+  return val.trim();
+};
+
+// Image magic bytes checker
+const isValidImageBuffer = (buffer) => {
+  if (!buffer || !Buffer.isBuffer(buffer) || buffer.length < 4) return false;
+  // JPEG: FF D8 FF
+  if (buffer[0] === 0xFF && buffer[1] === 0xD8 && buffer[2] === 0xFF) return true;
+  // PNG: 89 50 4E 47
+  if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4E && buffer[3] === 0x47) return true;
+  // GIF: 47 49 46 38 ("GIF8")
+  if (buffer[0] === 0x47 && buffer[1] === 0x49 && buffer[2] === 0x46 && buffer[3] === 0x38) return true;
+  // WebP: RIFF .... WEBP
+  if (buffer.length >= 12 &&
+      buffer.slice(0, 4).toString('ascii') === 'RIFF' &&
+      buffer.slice(8, 12).toString('ascii') === 'WEBP') {
+    return true;
+  }
+  return false;
+};
+
+// GET /api/profile/me - get current user profile details
+router.get('/me', protect, async (req, res, next) => {
+  try {
+    const userId = req.user._id;
+    const user = await User.findById(userId).select('-passwordHash');
+
+    if (!user) {
+      return res.status(404).json({ error: 'User not found.' });
+    }
+
+    // Compute live stats precisely
+    const ridesCompleted = await Ride.countDocuments({ driver: userId, status: 'completed', isDeleted: false });
+    const hostelsCount = await Hostel.countDocuments({ owner: userId, isDeleted: false });
+    const booksCount = await Book.countDocuments({ seller: userId, isDeleted: false });
+    const techCount = await TechItem.countDocuments({ seller: userId, isDeleted: false });
+    const postsCount = await FYPPost.countDocuments({ author: userId, isDeleted: false });
+    const booksSold = await Book.countDocuments({ seller: userId, status: 'sold', isDeleted: false });
+    const techSold = await TechItem.countDocuments({ seller: userId, status: 'sold', isDeleted: false });
+    const itemsSold = booksSold + techSold;
+
+    // Calculate true average community rating
+    const receivedReviews = await Review.find({ target: userId, isActive: true });
+    const reviewCount = receivedReviews.length;
+    const avgRating = reviewCount > 0 
+      ? receivedReviews.reduce((sum, r) => sum + (r.rating || 0), 0) / reviewCount 
+      : 0;
+    const roundedRating = Math.round(avgRating * 10) / 10;
+    if (user.communityRating !== roundedRating) {
+      user.communityRating = roundedRating;
+      await user.save();
+    }
+
+    const totalListings = ridesCompleted + hostelsCount + booksCount + techCount;
+
+    res.status(200).json({
+      user,
+      stats: {
+        rides: ridesCompleted,
+        ridesCompleted,
+        hostels: hostelsCount,
+        books: booksCount,
+        tech: techCount,
+        posts: postsCount,
+        itemsSold,
+        totalListings
+      },
+      reviewCount
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// PUT /api/profile/me - update profile details with strict validation and rejection of unauthorized fields
+router.put('/me', protect, async (req, res, next) => {
+  try {
+    const userId = req.user._id;
+    const allowedFields = [
+      'name',
+      'department',
+      'yearOfStudy',
+      'phone',
+      'gender',
+      'emergencyContactName',
+      'emergencyContactPhone',
+      'privacySettings',
+      'avatarUrl'
+    ];
+
+    // Reject unknown or unauthorized fields (role, status, passwordHash, isDeleted, expoPushToken, notificationSettings, etc.)
+    const bodyKeys = Object.keys(req.body);
+    for (const key of bodyKeys) {
+      if (!allowedFields.includes(key)) {
+        return res.status(400).json({ error: `Field '${key}' is not allowed or unrecognized.` });
+      }
+    }
+
+    const { 
+      name, 
+      department, 
+      yearOfStudy, 
+      phone, 
+      gender,
+      emergencyContactName,
+      emergencyContactPhone,
+      avatarUrl, 
+      privacySettings
+    } = req.body;
+
+    const user = await User.findById(userId);
+    if (!user) {
+      return res.status(404).json({ error: 'User not found.' });
+    }
+
+    if (name !== undefined) {
+      if (typeof name !== 'string' || name.trim().length < 3 || name.trim().length > 50) {
+        return res.status(400).json({ error: 'Name must be between 3 and 50 characters long.' });
+      }
+      user.name = name.trim();
+    }
+
+    if (department !== undefined) {
+      if (!['BCS', 'BSE', 'BEE', 'MBA', 'BBA', 'BSCS', 'other'].includes(department)) {
+        return res.status(400).json({ error: 'Invalid department.' });
+      }
+      user.department = department;
+    }
+
+    if (yearOfStudy !== undefined) {
+      if (!['1st Year', '2nd Year', '3rd Year', '4th Year'].includes(yearOfStudy)) {
+        return res.status(400).json({ error: 'Invalid year of study.' });
+      }
+      user.yearOfStudy = yearOfStudy;
+    }
+
+    if (gender !== undefined) {
+      if (!['male', 'female', 'other', 'unspecified'].includes(gender)) {
+        return res.status(400).json({ error: 'Invalid gender value.' });
+      }
+      user.gender = gender;
+    }
+
+    // Phone validation & normalization
+    let nextPhone = user.phone || '';
+    if (phone !== undefined) {
+      if (phone && phone.trim() !== '') {
+        if (!isValidPakistaniPhone(phone)) {
+          return res.status(400).json({ error: 'Invalid phone format. Must be a valid Pakistani mobile number (03XX-XXXXXXX).' });
+        }
+        nextPhone = normalizePakistaniPhone(phone);
+      } else {
+        nextPhone = '';
+      }
+    }
+
+    // Emergency Contact Phone validation & normalization
+    let nextEmergencyPhone = user.emergencyContactPhone || '';
+    if (emergencyContactPhone !== undefined) {
+      if (emergencyContactPhone && emergencyContactPhone.trim() !== '') {
+        if (!isValidPakistaniPhone(emergencyContactPhone)) {
+          return res.status(400).json({ error: 'Invalid emergency contact phone format. Must be a valid Pakistani mobile number (03XX-XXXXXXX).' });
+        }
+        nextEmergencyPhone = normalizePakistaniPhone(emergencyContactPhone);
+      } else {
+        nextEmergencyPhone = '';
+      }
+    }
+
+    // Emergency contact must not be the user's own number
+    if (nextPhone && nextEmergencyPhone && nextPhone === nextEmergencyPhone) {
+      return res.status(400).json({ error: 'Emergency contact phone cannot be your own phone number.' });
+    }
+
+    user.phone = nextPhone;
+    user.emergencyContactPhone = nextEmergencyPhone;
+
+    if (emergencyContactName !== undefined) {
+      user.emergencyContactName = typeof emergencyContactName === 'string' ? emergencyContactName.trim() : '';
+    }
+
+    if (avatarUrl !== undefined) {
+      if (avatarUrl) {
+        const trimmedAvatarUrl = typeof avatarUrl === 'string' ? avatarUrl.trim() : '';
+        const isCloudinaryUrl = trimmedAvatarUrl.startsWith('https://res.cloudinary.com/');
+        const isLocalDevUploadUrl =
+          process.env.NODE_ENV === 'development' &&
+          /^https?:\/\/(localhost|127\.0\.0\.1|\d{1,3}(?:\.\d{1,3}){3})(:\d+)?\/uploads\/nestcu\/avatars\/[a-zA-Z0-9._-]+$/i.test(trimmedAvatarUrl);
+        if (!isCloudinaryUrl && !isLocalDevUploadUrl) {
+          return res.status(400).json({ error: 'Avatar URL must be a valid Cloudinary URL.' });
+        }
+        user.avatarUrl = trimmedAvatarUrl;
+      } else {
+        if (user.avatarUrl) {
+          await deleteCloudinaryImage(user.avatarUrl);
+        }
+        user.avatarUrl = '';
+      }
+    }
+
+    if (privacySettings && typeof privacySettings === 'object') {
+      if (privacySettings.showPhone !== undefined) {
+        user.privacySettings.showPhone = !!privacySettings.showPhone;
+      }
+      if (privacySettings.allowStrangerMessages !== undefined) {
+        user.privacySettings.allowStrangerMessages = !!privacySettings.allowStrangerMessages;
+      }
+      if (privacySettings.hideMessagePreviews !== undefined) {
+        user.privacySettings.hideMessagePreviews = !!privacySettings.hideMessagePreviews;
+      }
+    }
+
+    await user.save();
+    const updatedUser = await User.findById(userId).select('-passwordHash');
+
+    res.status(200).json({ message: 'Profile updated successfully!', user: updatedUser });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/profile/history - get transaction history filtered by module
+router.get('/history', protect, async (req, res, next) => {
+  try {
+    const userId = req.user._id;
+    const { module, page = 1, limit = 20 } = req.query;
+    const history = [];
+
+    // 1. Fetch Rides
+    if (!module || module === 'rides') {
+      const rides = await Ride.find({ driver: userId }).sort({ createdAt: -1 });
+      rides.forEach(r => {
+        const destStr = typeof r.to === 'object' ? r.to?.address : (r.to || 'Destination');
+        let statusLabel = 'Active';
+        if (r.status === 'completed') statusLabel = 'Completed ✓';
+        else if (r.status === 'cancelled') statusLabel = 'Cancelled ✗';
+        else if (r.status === 'expired') statusLabel = 'Expired';
+
+        history.push({
+          _id: r._id,
+          module: 'rides',
+          title: `Ride to ${destStr}`,
+          description: `Fare: ${r.fare ? `Rs. ${r.fare}` : 'Free'} · Seats left: ${r.seatsAvailable}`,
+          date: r.createdAt,
+          status: statusLabel,
+          statusCode: r.status,
+          isDeleted: r.isDeleted
+        });
+      });
+    }
+
+    // 2. Fetch Books
+    if (!module || module === 'books') {
+      const books = await Book.find({ seller: userId }).sort({ createdAt: -1 });
+      books.forEach(b => {
+        let statusLabel = 'Available';
+        if (b.status === 'sold') statusLabel = 'Sold ✓';
+        else if (b.status === 'unavailable' || b.isDeleted) statusLabel = 'Unavailable';
+
+        history.push({
+          _id: b._id,
+          module: 'books',
+          title: `Book: ${b.title}`,
+          description: `Price: ${b.price ? `Rs. ${b.price}` : 'Exchange'} · Condition: ${b.condition}`,
+          date: b.createdAt,
+          status: statusLabel,
+          statusCode: b.status,
+          isDeleted: b.isDeleted
+        });
+      });
+    }
+
+    // 3. Fetch Tech Items
+    if (!module || module === 'tech') {
+      const tech = await TechItem.find({ seller: userId }).sort({ createdAt: -1 });
+      tech.forEach(t => {
+        let statusLabel = 'Available';
+        if (t.status === 'sold') statusLabel = 'Sold ✓';
+        else if (t.status === 'unavailable' || t.isDeleted) statusLabel = 'Unavailable';
+
+        history.push({
+          _id: t._id,
+          module: 'tech',
+          title: `Tech: ${t.title || t.name}`,
+          description: `Price: Rs. ${t.price} · Category: ${t.category}`,
+          date: t.createdAt,
+          status: statusLabel,
+          statusCode: t.status,
+          isDeleted: t.isDeleted
+        });
+      });
+    }
+
+    // Sort combined history by date descending
+    history.sort((a, b) => new Date(b.date) - new Date(a.date));
+
+    const pageNum = Math.max(parseInt(page, 10) || 1, 1);
+    const limitNum = Math.min(Math.max(parseInt(limit, 10) || 20, 1), 50);
+    const startIndex = (pageNum - 1) * limitNum;
+    const paginatedHistory = history.slice(startIndex, startIndex + limitNum);
+    const hasMore = startIndex + limitNum < history.length;
+
+    res.status(200).json({ history: paginatedHistory, hasMore, total: history.length });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/profile/activity - get user's own activity timeline
+router.get('/activity', protect, async (req, res, next) => {
+  try {
+    const userId = req.user._id;
+    const activity = [];
+
+    const rides = await Ride.find({ driver: userId, isDeleted: false }).limit(5);
+    rides.forEach(r => {
+      const destStr = typeof r.to === 'object' ? r.to?.address : (r.to || 'Destination');
+      activity.push({
+        module: 'rides',
+        text: `Offered a ride to ${destStr}`,
+        date: r.createdAt
+      });
+    });
+
+    const books = await Book.find({ seller: userId, isDeleted: false }).limit(5);
+    books.forEach(b => {
+      activity.push({
+        module: 'books',
+        text: `Listed book "${b.title}" for sale`,
+        date: b.createdAt
+      });
+    });
+
+    const tech = await TechItem.find({ seller: userId, isDeleted: false }).limit(5);
+    tech.forEach(t => {
+      activity.push({
+        module: 'tech',
+        text: `Listed tech item "${t.title}"`,
+        date: t.createdAt
+      });
+    });
+
+    const fyp = await FYPPost.find({ author: userId, isDeleted: false }).limit(5);
+    fyp.forEach(f => {
+      activity.push({
+        module: 'fyp',
+        text: `Posted FYP Idea: "${f.title}"`,
+        date: f.createdAt
+      });
+    });
+
+    const coding = await CodingQuestion.find({ author: userId, isDeleted: false }).limit(5);
+    coding.forEach(c => {
+      activity.push({
+        module: 'coding',
+        text: `Asked coding question: "${c.title}"`,
+        date: c.createdAt
+      });
+    });
+
+    activity.sort((a, b) => new Date(b.date) - new Date(a.date));
+    res.status(200).json({ activity: activity.slice(0, 15) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/profile/listings - get user's active listings
+router.get('/listings', protect, async (req, res, next) => {
+  try {
+    const userId = req.user._id;
+
+    const rides = await Ride.find({ driver: userId, isDeleted: false }).sort({ createdAt: -1 });
+    const hostels = await Hostel.find({ owner: userId, isDeleted: false }).sort({ createdAt: -1 });
+    const books = await Book.find({ seller: userId, isDeleted: false }).sort({ createdAt: -1 });
+    const tech = await TechItem.find({ seller: userId, isDeleted: false }).sort({ createdAt: -1 });
+
+    const listings = [
+      ...rides.map(r => ({ ...r.toObject(), itemType: 'ride' })),
+      ...hostels.map(h => ({ ...h.toObject(), itemType: 'hostel' })),
+      ...books.map(b => ({ ...b.toObject(), itemType: 'book' })),
+      ...tech.map(t => ({ ...t.toObject(), itemType: 'tech' }))
+    ];
+
+    listings.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+    res.status(200).json({ listings });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// PUT /api/profile/notification-settings - update notification settings
+router.put('/notification-settings', protect, async (req, res, next) => {
+  try {
+    const userId = req.user._id;
+    const { 
+      rideUpdates, 
+      newMessages, 
+      bookInquiries, 
+      techInquiries, 
+      academicActivity, 
+      announcements,
+      quietHours
+    } = req.body;
+
+    const user = await User.findById(userId);
+    if (!user) {
+      return res.status(404).json({ error: 'User not found.' });
+    }
+
+    if (rideUpdates !== undefined) user.notificationSettings.rideUpdates = !!rideUpdates;
+    if (newMessages !== undefined) user.notificationSettings.newMessages = !!newMessages;
+    if (bookInquiries !== undefined) user.notificationSettings.bookInquiries = !!bookInquiries;
+    if (techInquiries !== undefined) user.notificationSettings.techInquiries = !!techInquiries;
+    if (academicActivity !== undefined) user.notificationSettings.academicActivity = !!academicActivity;
+    if (announcements !== undefined) user.notificationSettings.announcements = !!announcements;
+
+    if (quietHours && typeof quietHours === 'object') {
+      if (quietHours.enabled !== undefined) {
+        user.notificationSettings.quietHours.enabled = !!quietHours.enabled;
+      }
+      if (typeof quietHours.start === 'string') {
+        user.notificationSettings.quietHours.start = quietHours.start;
+      }
+      if (typeof quietHours.end === 'string') {
+        user.notificationSettings.quietHours.end = quietHours.end;
+      }
+    }
+
+    await user.save();
+    res.status(200).json({
+      message: 'Notification settings updated successfully!',
+      notificationSettings: user.notificationSettings
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// DELETE /api/profile/me - soft delete (cascade anonymization & cancellation)
+router.delete('/me', protect, async (req, res, next) => {
+  try {
+    const userId = req.user._id;
+    const { password } = req.body;
+
+    if (!password || typeof password !== 'string') {
+      return res.status(400).json({ error: 'Current password is required to delete account.' });
+    }
+
+    const user = await User.findById(userId);
+    if (!user) {
+      return res.status(404).json({ error: 'User not found.' });
+    }
+
+    const isMatch = await bcrypt.compare(password, user.passwordHash);
+    if (!isMatch) {
+      return res.status(401).json({ error: 'Incorrect password.' });
+    }
+
+    // 1. If user was banned, preserve banned hash in BannedEmail
+    if (user.status === 'banned' && user.email) {
+      const emailHash = crypto.createHash('sha256').update(user.email.toLowerCase().trim()).digest('hex');
+      await BannedEmail.findOneAndUpdate(
+        { emailHash },
+        { emailHash, reason: user.banReason || 'Banned account deleted', bannedAt: new Date() },
+        { upsert: true }
+      );
+    }
+
+    // 2. Cascade rides: cancel user's upcoming/active rides and notify passengers
+    const activeDriverRides = await Ride.find({
+      driver: userId,
+      status: { $in: ['active', 'in_progress'] },
+      isDeleted: false
+    });
+
+    for (const ride of activeDriverRides) {
+      ride.status = 'cancelled';
+      await ride.save();
+
+      const passengerIds = (ride.passengers || [])
+        .filter(p => p.status === 'confirmed' || p.status === 'pending')
+        .map(p => p.user);
+
+      for (const pId of passengerIds) {
+        await createAppNotification({
+          userId: pId,
+          type: 'ride_cancelled',
+          module: 'rides',
+          title: 'Ride Cancelled',
+          body: 'The ride was cancelled because the driver account was deleted.',
+          refId: ride._id,
+          actor: userId
+        });
+      }
+    }
+
+    // 3. Passenger rides: withdraw user from other rides & free seats
+    const passengerRides = await Ride.find({
+      'passengers.user': userId,
+      status: { $in: ['active', 'in_progress'] }
+    });
+
+    for (const ride of passengerRides) {
+      let seatsFreed = 0;
+      ride.passengers = ride.passengers.map(p => {
+        if (p.user && p.user.toString() === userId.toString()) {
+          if (p.status === 'confirmed') seatsFreed += 1;
+          p.status = 'cancelled';
+        }
+        return p;
+      });
+      ride.seatsAvailable = (ride.seatsAvailable || 0) + seatsFreed;
+      await ride.save();
+    }
+
+    // Cancel pending ride requests
+    await RideRequest.updateMany(
+      { user: userId, status: { $in: ['pending', 'accepted'] } },
+      { $set: { status: 'cancelled' } }
+    );
+
+    // 4. Soft-delete listings & posts
+    await Hostel.updateMany({ owner: userId }, { $set: { isDeleted: true, status: 'inactive' } });
+    await Book.updateMany({ seller: userId }, { $set: { isDeleted: true, status: 'unavailable' } });
+    await TechItem.updateMany({ seller: userId }, { $set: { isDeleted: true, status: 'unavailable' } });
+    await FYPPost.updateMany({ author: userId }, { $set: { isDeleted: true } });
+    await CodingQuestion.updateMany({ author: userId }, { $set: { isDeleted: true } });
+
+    // 5. Remove user from study groups & transfer leadership if creator
+    const studyGroups = await StudyGroup.find({ members: userId });
+    for (const group of studyGroups) {
+      group.members = group.members.filter(m => m.toString() !== userId.toString());
+      if (group.creator && group.creator.toString() === userId.toString()) {
+        if (group.members.length > 0) {
+          group.creator = group.members[0];
+        } else {
+          group.isActive = false;
+        }
+      }
+      await group.save();
+    }
+
+    // 6. Hide conversations & clear saved searches
+    await Conversation.updateMany({ participants: userId }, { $set: { isDeleted: true } });
+    await SavedSearch.deleteMany({ user: userId });
+
+    // 7. Delete avatar from Cloudinary
+    if (user.avatarUrl) {
+      await deleteCloudinaryImage(user.avatarUrl);
+    }
+
+    // 8. Anonymize user details & clear private info
+    user.name = 'Deleted User';
+    user.email = `deleted-user-${userId.toString()}@nestcu.app`;
+    user.phone = '';
+    user.gender = 'unspecified';
+    user.emergencyContactName = '';
+    user.emergencyContactPhone = '';
+    user.roommateProfile = {
+      isLooking: false,
+      cleanliness: 'moderate',
+      sleepSchedule: 'flexible',
+      lifestyle: 'balanced',
+      note: ''
+    };
+    user.expoPushToken = null;
+    user.avatarUrl = '';
+    user.notificationSettings = {
+      rideUpdates: true,
+      newMessages: true,
+      bookInquiries: true,
+      techInquiries: true,
+      academicActivity: true,
+      announcements: true,
+      quietHours: { enabled: false, start: '22:00', end: '07:00' }
+    };
+    user.savedHostels = [];
+    user.savedBooks = [];
+    user.savedTech = [];
+    user.savedResources = [];
+    user.savedQuestions = [];
+    user.savedFYP = [];
+    user.passwordHash = 'deleted';
+    user.tokenVersion = (user.tokenVersion || 0) + 1;
+    user.isActive = false;
+    user.isDeleted = true;
+
+    await user.save();
+
+    res.status(200).json({ message: 'Account deleted successfully.' });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/profile/blocked - get blocked users list
+router.get('/blocked', protect, async (req, res, next) => {
+  try {
+    const user = await User.findById(req.user._id).populate('blockedUsers', 'name avatarUrl department yearOfStudy');
+    res.status(200).json({ blockedUsers: user.blockedUsers || [] });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/profile/:id/block - block a user
+router.post('/:id/block', protect, async (req, res, next) => {
+  try {
+    const targetId = req.params.id;
+    if (!mongoose.isValidObjectId(targetId)) {
+      return res.status(400).json({ error: 'Invalid user ID.' });
+    }
+    if (targetId.toString() === req.user._id.toString()) {
+      return res.status(400).json({ error: 'You cannot block yourself.' });
+    }
+
+    const user = await User.findById(req.user._id);
+    if (!user.blockedUsers) user.blockedUsers = [];
+    if (!user.blockedUsers.some(b => b.toString() === targetId.toString())) {
+      user.blockedUsers.push(targetId);
+      await user.save();
+    }
+
+    res.status(200).json({ message: 'User blocked successfully.' });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/profile/:id/unblock (and DELETE /api/profile/:id/block) - unblock a user
+const unblockHandler = async (req, res, next) => {
+  try {
+    const targetId = req.params.id;
+    if (!mongoose.isValidObjectId(targetId)) {
+      return res.status(400).json({ error: 'Invalid user ID.' });
+    }
+
+    const user = await User.findById(req.user._id);
+    if (user.blockedUsers) {
+      user.blockedUsers = user.blockedUsers.filter(b => b.toString() !== targetId.toString());
+      await user.save();
+    }
+
+    res.status(200).json({ message: 'User unblocked successfully.' });
+  } catch (err) {
+    next(err);
+  }
+};
+router.post('/:id/unblock', protect, unblockHandler);
+router.delete('/:id/block', protect, unblockHandler);
+
+// GET /api/profile/export - export all user data as JSON (rate limited & password protected)
+router.post('/export', protect, async (req, res, next) => {
+  try {
+    const { password } = req.body;
+    if (!password || typeof password !== 'string') {
+      return res.status(400).json({ error: 'Current password is required to export data.' });
+    }
+
+    const user = await User.findById(req.user._id);
+    if (!user) {
+      return res.status(404).json({ error: 'User not found.' });
+    }
+
+    const isMatch = await bcrypt.compare(password, user.passwordHash);
+    if (!isMatch) {
+      return res.status(401).json({ error: 'Incorrect password.' });
+    }
+
+    const sanitizedUser = user.toObject();
+    delete sanitizedUser.passwordHash;
+    delete sanitizedUser.tokenVersion;
+
+    const [rides, hostels, books, tech, posts, reviewsReceived, reviewsGiven, notifications] = await Promise.all([
+      Ride.find({ driver: user._id, isDeleted: false }),
+      Hostel.find({ owner: user._id, isDeleted: false }),
+      Book.find({ seller: user._id, isDeleted: false }),
+      TechItem.find({ seller: user._id, isDeleted: false }),
+      FYPPost.find({ author: user._id, isDeleted: false }),
+      Review.find({ target: user._id, isActive: true }),
+      Review.find({ author: user._id, isActive: true }),
+      Notification.find({ user: user._id, isDeleted: false })
+    ]);
+
+    res.status(200).json({
+      exportedAt: new Date().toISOString(),
+      user: sanitizedUser,
+      listings: {
+        rides,
+        hostels,
+        books,
+        tech,
+        posts
+      },
+      reviews: {
+        received: reviewsReceived,
+        given: reviewsGiven
+      },
+      notifications
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/profile/saved - get all bookmarked / saved items
+router.get('/saved', protect, async (req, res, next) => {
+  try {
+    const user = await User.findById(req.user._id)
+      .populate({
+        path: 'savedResources',
+        populate: { path: 'uploader', select: 'name email avatarUrl' }
+      })
+      .populate({
+        path: 'savedQuestions',
+        populate: { path: 'author', select: 'name email avatarUrl' }
+      })
+      .populate({
+        path: 'savedFYP',
+        populate: { path: 'author', select: 'name email avatarUrl' }
+      })
+      .populate('savedBooks')
+      .populate('savedTech')
+      .populate('savedHostels');
+
+    const formatItems = (items, moduleName) => {
+      return (items || []).map(item => {
+        if (!item || item.isDeleted) {
+          return {
+            _id: item?._id || String(Math.random()),
+            module: moduleName,
+            title: item?.title || item?.name || 'Item no longer available',
+            isAvailable: false,
+            createdAt: item?.createdAt || new Date()
+          };
+        }
+        return {
+          ...item.toObject(),
+          module: moduleName,
+          isAvailable: true
+        };
+      });
+    };
+
+    res.status(200).json({
+      resources: formatItems(user?.savedResources, 'resource'),
+      questions: formatItems(user?.savedQuestions, 'question'),
+      fyp: formatItems(user?.savedFYP, 'fyp'),
+      books: formatItems(user?.savedBooks, 'books'),
+      tech: formatItems(user?.savedTech, 'tech'),
+      hostels: formatItems(user?.savedHostels, 'hostels')
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/profile/:id - get public profile details (strict allowlist, privacy enforcement)
+router.get('/:id', protect, async (req, res, next) => {
+  try {
+    const targetUserId = req.params.id;
+
+    if (!targetUserId || !mongoose.isValidObjectId(targetUserId)) {
+      return res.status(400).json({ error: 'Invalid or missing user ID.' });
+    }
+
+    const targetUser = await User.findById(targetUserId);
+
+    // If target is suspended, banned, inactive, or soft-deleted, return 404 Account unavailable
+    if (!targetUser || targetUser.isDeleted || !targetUser.isActive || targetUser.status === 'banned' || targetUser.status === 'suspended') {
+      return res.status(404).json({ error: 'Account unavailable.' });
+    }
+
+    // Check mutual blocking
+    const currentUser = await User.findById(req.user._id).select('blockedUsers');
+    const isTargetBlockedByMe = currentUser?.blockedUsers?.some(b => b.toString() === targetUserId.toString());
+    const amIBlockedByTarget = targetUser?.blockedUsers?.some(b => b.toString() === req.user._id.toString());
+    if (isTargetBlockedByMe || amIBlockedByTarget) {
+      return res.status(404).json({ error: 'Account unavailable.' });
+    }
+
+    // Compute live stats precisely
+    const ridesCompleted = await Ride.countDocuments({ driver: targetUserId, status: 'completed', isDeleted: false });
+    const hostelsCount = await Hostel.countDocuments({ owner: targetUserId, isDeleted: false });
+    const booksCount = await Book.countDocuments({ seller: targetUserId, isDeleted: false });
+    const techCount = await TechItem.countDocuments({ seller: targetUserId, isDeleted: false });
+    const postsCount = await FYPPost.countDocuments({ author: targetUserId, isDeleted: false });
+    const booksSold = await Book.countDocuments({ seller: targetUserId, status: 'sold', isDeleted: false });
+    const techSold = await TechItem.countDocuments({ seller: targetUserId, status: 'sold', isDeleted: false });
+    const itemsSold = booksSold + techSold;
+
+    // Fetch public listings
+    const booksListings = await Book.find({ seller: targetUserId, isDeleted: false, status: 'available' }).limit(3);
+    const techListings = await TechItem.find({ seller: targetUserId, isDeleted: false, status: 'available' }).limit(3);
+
+    // Calculate true average community rating
+    const allReviews = await Review.find({ target: targetUserId, isActive: true });
+    const reviewCount = allReviews.length;
+    const avgRating = reviewCount > 0 
+      ? allReviews.reduce((sum, r) => sum + (r.rating || 0), 0) / reviewCount 
+      : 0;
+    const roundedRating = Math.round(avgRating * 10) / 10;
+
+    // Paginate reviews (?before=&limit=10)
+    const revLimit = Math.min(Math.max(parseInt(req.query.limit, 10) || 10, 1), 50);
+    const revFilter = { target: targetUserId, isActive: true };
+    if (req.query.before && mongoose.isValidObjectId(req.query.before)) {
+      revFilter._id = { $lt: req.query.before };
+    }
+
+    const revItems = await Review.find(revFilter)
+      .populate('author', 'name avatarUrl')
+      .sort({ _id: -1 })
+      .limit(revLimit + 1);
+
+    const hasMoreReviews = revItems.length > revLimit;
+    const reviews = hasMoreReviews ? revItems.slice(0, revLimit) : revItems;
+
+    // Strict allowlist: ONLY name, avatarUrl, department, yearOfStudy, communityRating
+    // NEVER email, privacySettings, gender, emergency contact, push token, status, role
+    const responseUser = {
+      _id: targetUser._id,
+      name: targetUser.name,
+      avatarUrl: targetUser.avatarUrl,
+      department: targetUser.department,
+      yearOfStudy: targetUser.yearOfStudy,
+      communityRating: roundedRating
+    };
+
+    // Return phone ONLY when that user's showPhone is true
+    if (targetUser.privacySettings?.showPhone && targetUser.phone) {
+      responseUser.phone = targetUser.phone;
+    }
+
+    res.status(200).json({
+      user: responseUser,
+      stats: {
+        rides: ridesCompleted,
+        ridesCompleted,
+        hostels: hostelsCount,
+        books: booksCount,
+        tech: techCount,
+        posts: postsCount,
+        itemsSold
+      },
+      listings: [
+        ...booksListings.map(b => ({ ...b.toObject(), itemType: 'book' })),
+        ...techListings.map(t => ({ ...t.toObject(), itemType: 'tech' }))
+      ],
+      reviews,
+      hasMoreReviews,
+      reviewCount
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/profile/upload - upload a profile photo with signature check, 400x400 crop, and old avatar cleanup
+router.post('/upload', protect, upload.single('photo'), async (req, res, next) => {
+  try {
+    if (!req.file || !req.file.buffer) {
+      return res.status(400).json({ error: 'No file uploaded.' });
+    }
+
+    // Verify real image magic signatures
+    if (!isValidImageBuffer(req.file.buffer)) {
+      return res.status(400).json({ error: 'Invalid file provided' });
+    }
+
+    const user = await User.findById(req.user._id);
+
+    // Delete previous avatar from Cloudinary if replacing
+    if (user && user.avatarUrl) {
+      await deleteCloudinaryImage(user.avatarUrl);
+    }
+
+    // Upload with square face-detection crop
+    let url = await uploadImageBuffer(req.file.buffer, {
+      folder: 'nestcu/avatars',
+      transformation: [
+        { width: 400, height: 400, crop: 'fill', gravity: 'face' }
+      ]
+    });
+
+    if (url && url.startsWith('/uploads/')) {
+      const host = req.get('host');
+      url = `${req.protocol}://${host}${url}`;
+    }
+
+    if (user) {
+      user.avatarUrl = url;
+      await user.save();
+    }
+
+    res.status(200).json({ url });
+  } catch (err) {
+    if (err.message && err.message.includes('Invalid')) {
+      return res.status(400).json({ error: 'Invalid file provided' });
+    }
+    console.error('Photo upload error:', err);
+    return res.status(502).json({ error: 'Photo upload failed, please try again' });
+  }
+});
+
+// PUT /api/profile/push-token - register or clear expo push token
+router.put('/push-token', protect, async (req, res, next) => {
+  try {
+    const { token } = req.body;
+    
+    if (!token) {
+      await User.findByIdAndUpdate(req.user._id, { $set: { expoPushToken: null } });
+      return res.status(200).json({ message: 'Push token cleared successfully' });
+    }
+
+    if (typeof token !== 'string') {
+      return res.status(400).json({ error: 'Push token must be a string' });
+    }
+
+    const trimmed = token.trim();
+    const isValidFormat = /^Expo(nent)?PushToken\[.+\]$/.test(trimmed);
+    if (!isValidFormat) {
+      return res.status(400).json({ error: 'Invalid push token format' });
+    }
+
+    await User.findByIdAndUpdate(req.user._id, { $set: { expoPushToken: trimmed } });
+    res.status(200).json({ message: 'Push token updated successfully', token: trimmed });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// DELETE /api/profile/push-token - clear push token
+router.delete('/push-token', protect, async (req, res, next) => {
+  try {
+    await User.findByIdAndUpdate(req.user._id, { $set: { expoPushToken: null } });
+    res.status(200).json({ message: 'Push token cleared successfully' });
+  } catch (err) {
+    next(err);
+  }
+});
+
+module.exports = router;

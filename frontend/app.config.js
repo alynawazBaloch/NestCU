@@ -1,0 +1,84 @@
+export default {
+  expo: {
+    name: "NestCU",
+    slug: "nestcu",
+    version: "1.0.0",
+    orientation: "portrait",
+    icon: "./assets/icon.png",
+    scheme: "nestcu",
+    userInterfaceStyle: "automatic",
+    ios: {
+      supportsTablet: true,
+      bundleIdentifier: "com.nestcu.app",
+      buildNumber: "1",
+      infoPlist: {
+        NSLocationWhenInUseUsageDescription: "NestCU uses your location to show the ride route, verify pickup points, and share your live trip with passengers.",
+        NSCameraUsageDescription: "NestCU needs camera access to take photos of hostels, books, and tech items.",
+        NSPhotoLibraryUsageDescription: "NestCU needs photo library access to upload photos for your listings and profile."
+      }
+    },
+    android: {
+      package: "com.nestcu.app",
+      versionCode: 1,
+      permissions: [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION",
+        "CAMERA",
+        "READ_EXTERNAL_STORAGE",
+        "WRITE_EXTERNAL_STORAGE"
+      ],
+      adaptiveIcon: {
+        backgroundColor: "#E6F4FE",
+        foregroundImage: "./assets/android-icon-foreground.png",
+        backgroundImage: "./assets/android-icon-background.png",
+        monochromeImage: "./assets/android-icon-monochrome.png"
+      },
+      config: {
+        googleMaps: {
+          apiKey: process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAPS_API_KEY || ""
+        }
+      }
+    },
+    web: {
+      favicon: "./assets/favicon.png"
+    },
+    plugins: [
+      "expo-secure-store",
+      "expo-font",
+      "expo-image",
+      "expo-status-bar",
+      [
+        "expo-splash-screen",
+        {
+          image: "./assets/splash-icon.png",
+          resizeMode: "contain",
+          backgroundColor: "#2563EB"
+        }
+      ],
+      [
+        "expo-location",
+        {
+          locationWhenInUsePermission: "NestCU uses your location to show the ride route, verify pickup points, and share your trip."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          photosPermission: "NestCU needs access to your photos to upload hostel, tech, book listings and profile pictures."
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          icon: "./assets/icon.png",
+          color: "#2563EB"
+        }
+      ]
+    ],
+    extra: {
+      eas: {
+        ...(process.env.EAS_PROJECT_ID ? { projectId: process.env.EAS_PROJECT_ID } : {})
+      }
+    }
+  }
+};
