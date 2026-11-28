@@ -228,9 +228,24 @@ router.put('/me', protect, async (req, res, next) => {
       if (avatarUrl) {
         const trimmedAvatarUrl = typeof avatarUrl === 'string' ? avatarUrl.trim() : '';
         const isCloudinaryUrl = trimmedAvatarUrl.startsWith('https://res.cloudinary.com/');
-        const isLocalDevUploadUrl =
-          process.env.NODE_ENV === 'development' &&
-          /^https?:\/\/(localhost|127\.0\.0\.1|\d{1,3}(?:\.\d{1,3}){3})(:\d+)?\/uploads\/nestcu\/avatars\/[a-zA-Z0-9._-]+$/i.test(trimmedAvatarUrl);
+        let isLocalDevUploadUrl = false;
+        if (process.env.NODE_ENV !== 'production') {
+          try {
+            const parsed = new URL(trimmedAvatarUrl);
+            const requestHostname = (req.get('host') || '').split(':')[0].toLowerCase();
+            const hostname = parsed.hostname.toLowerCase();
+            const isLocalHostOrIp =
+              hostname === 'localhost' ||
+              hostname === '127.0.0.1' ||
+              /^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname);
+            isLocalDevUploadUrl =
+              (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+              /^\/uploads\/nestcu\/avatars\/[a-zA-Z0-9._-]+$/i.test(parsed.pathname) &&
+              (isLocalHostOrIp || (Boolean(requestHostname) && hostname === requestHostname));
+          } catch {
+            isLocalDevUploadUrl = false;
+          }
+        }
         if (!isCloudinaryUrl && !isLocalDevUploadUrl) {
           return res.status(400).json({ error: 'Avatar URL must be a valid Cloudinary URL.' });
         }

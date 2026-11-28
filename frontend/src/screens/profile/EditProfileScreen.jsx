@@ -235,7 +235,7 @@ export default function EditProfileScreen({ navigation }) {
       }
 
       const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ImagePicker.MediaTypeOptions.Images,
+        mediaTypes: ['images'],
         allowsEditing: true,
         aspect: [1, 1],
         quality: 0.8
@@ -342,11 +342,13 @@ export default function EditProfileScreen({ navigation }) {
       });
 
       const res = await api.post('/profile/upload', formData, {
-        headers: { 'Content-Type': 'multipart/form-data' }
+        headers: { 'Content-Type': undefined },
+        transformRequest: (data) => data,
+        timeout: 60000
       });
       return res.data.url;
     } catch (err) {
-      console.error('Photo upload failed:', err);
+      console.warn('Photo upload failed:', err?.response?.data?.error || err?.message || err);
       setUploadError(err.response?.data?.error || 'Photo upload failed');
       throw err;
     } finally {
@@ -454,7 +456,7 @@ export default function EditProfileScreen({ navigation }) {
         ]);
       }
     } catch (err) {
-      console.error('Error saving profile:', err);
+      console.warn('Error saving profile:', err?.response?.data?.error || err?.message || err);
       showNotice('Update Failed', err.response?.data?.error || 'Could not update profile.');
     } finally {
       setSaving(false);

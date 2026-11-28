@@ -107,7 +107,7 @@ export default function MyProfileScreen({ navigation }) {
         ];
         setSavedItems(allSaved);
       } catch (savedErr) {
-        console.error('Error fetching saved items:', savedErr);
+        console.warn('Error fetching saved items:', savedErr?.message || savedErr);
       }
 
       const targetId = userData?._id || authUser?._id || authUser?.id;
@@ -116,7 +116,12 @@ export default function MyProfileScreen({ navigation }) {
         setReviews(reviewsRes.data.reviews || []);
       }
     } catch (err) {
-      console.error('Error fetching profile data:', err);
+      if (err?.response?.status !== 401) {
+        console.warn('Error fetching profile data:', err?.message || err);
+      }
+      if (authUser) {
+        setProfile((prev) => prev || authUser);
+      }
     } finally {
       setLoading(false);
       setRefreshing(false);

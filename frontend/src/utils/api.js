@@ -70,13 +70,30 @@ const api = axios.create({
   },
 });
 
-// Request interceptor to add access token
+// Request interceptor to add access token and handle FormData cleanly
 api.interceptors.request.use(
   async (config) => {
     const accessToken = await getToken('nestcu_access_token');
     if (accessToken) {
       config.headers.Authorization = `Bearer ${accessToken}`;
     }
+
+    const isFormData =
+      (typeof FormData !== 'undefined' && config.data instanceof FormData) ||
+      Array.isArray(config.data?._parts);
+    if (isFormData) {
+      if (typeof config.headers?.delete === 'function') {
+        config.headers.delete('Content-Type');
+      } else if (config.headers) {
+        delete config.headers['Content-Type'];
+        delete config.headers['content-type'];
+      }
+      config.transformRequest = [(data) => data];
+      if (!config.timeout || config.timeout < 45000) {
+        config.timeout = 45000;
+      }
+    }
+
     return config;
   },
   (error) => {
