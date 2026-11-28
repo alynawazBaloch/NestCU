@@ -25,7 +25,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { colors, typography, spacing, radii, shadows } from '../../theme';
 import { useAuthStore } from '../../store/authStore';
 import { useTabBarScroll } from '../../context/TabBarScrollContext';
-import api from '../../utils/api';
+import api, { resolveMediaUrl } from '../../utils/api';
 import { triggerHaptic } from '../../utils/haptics';
 import SkeletonShimmer from '../../components/animated/SkeletonShimmer';
 import GlassCard from '../../components/glass/GlassCard';
@@ -193,9 +193,9 @@ export default function HomeScreen({ navigation }) {
             activeOpacity={0.85}
             onPress={() => navigation.navigate('Profile')}
           >
-            {user?.avatarUrl && !user.avatarUrl.includes('/mock_') && !avatarError ? (
+            {resolveMediaUrl(user?.avatarUrl) && !avatarError ? (
               <Image
-                source={{ uri: user.avatarUrl }}
+                source={{ uri: resolveMediaUrl(user?.avatarUrl) }}
                 style={styles.avatarImage}
                 onError={() => setAvatarError(true)}
               />

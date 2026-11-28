@@ -68,6 +68,21 @@ const getBaseUrl = () => {
 };
 
 const API_URL = getBaseUrl();
+const API_ORIGIN = API_URL.replace(/\/api\/?$/, '');
+
+const resolveMediaUrl = (url) => {
+  if (!url || typeof url !== 'string') return null;
+  const trimmed = url.trim();
+  if (!trimmed || trimmed.includes('/mock_')) return null;
+  if (trimmed.startsWith('/uploads/')) {
+    return `${API_ORIGIN}${trimmed}`;
+  }
+  const uploadsMatch = trimmed.match(/^https?:\/\/[^/]+(\/uploads\/.+)$/i);
+  if (uploadsMatch) {
+    return `${API_ORIGIN}${uploadsMatch[1]}`;
+  }
+  return trimmed;
+};
 
 const api = axios.create({
   baseURL: API_URL,
@@ -221,4 +236,4 @@ api.interceptors.response.use(
 );
 
 export default api;
-export { API_URL, getBaseUrl };
+export { API_URL, getBaseUrl, resolveMediaUrl };

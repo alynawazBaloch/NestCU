@@ -17,8 +17,9 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Animated, { FadeInRight, FadeInLeft, FadeInDown } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';
+import { Image as ExpoImage } from 'expo-image';
 import { colors, spacing, typography, radii, shadows } from '../../theme';
-import api from '../../utils/api';
+import api, { resolveMediaUrl } from '../../utils/api';
 import { useAuthStore } from '../../store/authStore';
 import { useSocket } from '../../context/SocketContext';
 import GlassCard from '../../components/glass/GlassCard';
@@ -26,7 +27,7 @@ import GlassCard from '../../components/glass/GlassCard';
 const CAMPUS_MEETUP_POINTS = ['Library', 'Main Cafeteria', 'Admin Block Lobby', 'Student Center'];
 
 export default function ChatScreen({ route, navigation }) {
-  const { conversationId, recipientId, recipientName, context } = route.params;
+  const { conversationId, recipientId, recipientName, recipientAvatar, context } = route.params;
   const currentUser = useAuthStore(state => state.user);
   const { joinRoom, leaveRoom, on, off, emit } = useSocket();
 
@@ -35,6 +36,7 @@ export default function ChatScreen({ route, navigation }) {
   const [inputText, setInputText] = useState('');
   const [sending, setSending] = useState(false);
   const [attachedImage, setAttachedImage] = useState(null);
+  const [headerAvatarError, setHeaderAvatarError] = useState(false);
 
   // Safety tip & Offer negotiation state
   const [safetyTipDismissed, setSafetyTipDismissed] = useState(true);
@@ -243,8 +245,8 @@ export default function ChatScreen({ route, navigation }) {
             isMe ? styles.myBubble : styles.otherBubble,
             isGrouped && (isMe ? styles.myGroupedBubble : styles.otherGroupedBubble)
           ]}>
-            {item.attachment ? (
-              <Image source={{ uri: item.attachment }} style={styles.bubbleImage} />
+            {resolveMediaUrl(item.attachment) ? (
+              <Image source={{ uri: resolveMediaUrl(item.attachment) }} style={styles.bubbleImage} />
             ) : null}
             <Text style={[styles.messageText, isMe ? styles.myMessageText : styles.otherMessageText]}>
               {item.text}
@@ -374,6 +376,14 @@ export default function ChatScreen({ route, navigation }) {
     }
   };
 
+  const myId = (currentUser?._id || currentUser?.id)?.toString();
+  const recipientMsgAvatar = messages.find(
+    (m) => (m.sender?._id || m.sender)?.toString() !== myId && m.sender?.avatarUrl
+  )?.sender?.avatarUrl;
+  const resolvedRecipientAvatar = !headerAvatarError
+    ? resolveMediaUrl(recipientAvatar || recipientMsgAvatar)
+    : null;
+
   return (
     <SafeAreaView style={styles.container}>
       {/* Header */}
@@ -381,18 +391,40 @@ export default function ChatScreen({ route, navigation }) {
         <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backBtn}>
           <Feather name="arrow-left" size={24} color={colors.text} />
         </TouchableOpacity>
-        <View style={styles.headerTitleContainer}>
-          <Text style={styles.headerTitle} numberOfLines={1}>{recipientName || 'Student Chat'}</Text>
-          {context?.subject && (
-            <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 2 }}>
-              {renderContextIcon(context.module)}
-              <Text style={styles.headerSub} numberOfLines={1}>
-                {context.subject}
+        <TouchableOpacity
+          style={styles.headerProfileBtn}
+          activeOpacity={recipientId ? 0.7 : 1}
+          disabled={!recipientId}
+          onPress={() => recipientId && navigation.navigate('UserProfile', { id: recipientId })}
+        >
+          <View style={styles.headerAvatar}>
+            {resolvedRecipientAvatar ? (
+              <ExpoImage
+                source={{ uri: resolvedRecipientAvatar }}
+                style={styles.headerAvatarImg}
+                contentFit="cover"
+                transition={150}
+                onError={() => setHeaderAvatarError(true)}
+              />
+            ) : (
+              <Text style={styles.headerAvatarText}>
+                {(recipientName || 'S').trim().charAt(0).toUpperCase()}
               </Text>
-            </View>
-          )}
-        </View>
-        <View style={{ width: 40 }} />
+            )}
+          </View>
+          <View style={styles.headerTitleContainer}>
+            <Text style={styles.headerTitle} numberOfLines={1}>{recipientName || 'Student Chat'}</Text>
+            {context?.subject && (
+              <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 2 }}>
+                {renderContextIcon(context.module)}
+                <Text style={styles.headerSub} numberOfLines={1}>
+                  {context.subject}
+                </Text>
+              </View>
+            )}
+          </View>
+        </TouchableOpacity>
+        <View style={{ width: 32 }} />
       </View>
 
       {/* Module Context Chip Banner */}
@@ -658,7 +690,20 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface 
   },
   backBtn: { padding: spacing.xs },
-  headerTitleContainer: { flex: 1, marginHorizontal: spacing.base },
+  headerProfileBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', marginHorizontal: spacing.sm },
+  headerAvatar: {
+    width: 36,
+    height: 36,
+    borderRadius: radii.full,
+    backgroundColor: colors.primaryLight,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+    marginRight: spacing.sm,
+  },
+  headerAvatarImg: { width: '100%', height: '100%' },
+  headerAvatarText: { ...typography.body, fontWeight: '700', color: colors.primary },
+  headerTitleContainer: { flex: 1 },
   headerTitle: { ...typography.body, fontWeight: '700', color: colors.text },
   headerSub: { fontSize: 10, color: colors.textSecondary, marginTop: 2 },
   contextBanner: {

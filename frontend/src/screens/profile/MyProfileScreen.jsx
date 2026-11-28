@@ -18,7 +18,7 @@ import { colors, spacing, typography, radii, getTheme } from '../../theme';
 import { CountUpNumber, SkeletonShimmer } from '../../components/animated';
 import FilterChip from '../../components/animated/FilterChip';
 import AnimatedButton from '../../components/animated/AnimatedButton';
-import api from '../../utils/api';
+import api, { resolveMediaUrl } from '../../utils/api';
 import { useAuthStore } from '../../store/authStore';
 import { useTabBarScroll } from '../../context/TabBarScrollContext';
 
@@ -141,11 +141,8 @@ export default function MyProfileScreen({ navigation }) {
     }
   };
 
-  const hasValidAvatar = Boolean(
-    profile?.avatarUrl &&
-    !profile.avatarUrl.includes('/mock_') &&
-    !avatarError
-  );
+  const resolvedAvatarUrl = resolveMediaUrl(profile?.avatarUrl);
+  const hasValidAvatar = Boolean(resolvedAvatarUrl && !avatarError);
 
   // Profile Completeness Checklist
   const hasPhoto = hasValidAvatar;
@@ -329,9 +326,9 @@ export default function MyProfileScreen({ navigation }) {
         {reviews.map((item) => (
           <View key={item._id} style={[styles.reviewCard, { backgroundColor: cardBg, borderColor: cardBorder }]}>
             <View style={styles.reviewHeader}>
-              {item.author?.avatarUrl && !item.author.avatarUrl.includes('/mock_') ? (
+              {resolveMediaUrl(item.author?.avatarUrl) ? (
                 <ExpoImage
-                  source={{ uri: item.author.avatarUrl }}
+                  source={{ uri: resolveMediaUrl(item.author?.avatarUrl) }}
                   style={styles.reviewAvatar}
                   contentFit="cover"
                 />
@@ -505,7 +502,7 @@ export default function MyProfileScreen({ navigation }) {
             >
               {hasValidAvatar ? (
                 <ExpoImage
-                  source={{ uri: profile.avatarUrl }}
+                  source={{ uri: resolvedAvatarUrl }}
                   style={styles.avatar}
                   contentFit="cover"
                   transition={200}

@@ -19,7 +19,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { colors, typography, radii, getTheme } from '../../theme';
 import FilterChip from '../../components/animated/FilterChip';
 import AnimatedButton from '../../components/animated/AnimatedButton';
-import api from '../../utils/api';
+import api, { resolveMediaUrl } from '../../utils/api';
 import { useAuthStore } from '../../store/authStore';
 import { triggerHaptic } from '../../utils/haptics';
 
@@ -237,11 +237,8 @@ export default function UserProfileScreen({ route, navigation }) {
   }
 
   const communityRating = profile?.communityRating || 0;
-  const hasValidAvatar = Boolean(
-    profile?.avatarUrl &&
-    !profile.avatarUrl.includes('/mock_') &&
-    !avatarError
-  );
+  const resolvedAvatarUrl = resolveMediaUrl(profile?.avatarUrl);
+  const hasValidAvatar = Boolean(resolvedAvatarUrl && !avatarError);
   const firstLetter = (profile?.name || 'S').trim().charAt(0).toUpperCase();
 
   return (
@@ -292,7 +289,7 @@ export default function UserProfileScreen({ route, navigation }) {
             <View style={[styles.avatarWrapper, { backgroundColor: subtleSurface, borderColor: isDark ? '#0F172A' : '#FFFFFF' }]}>
               {hasValidAvatar ? (
                 <ExpoImage
-                  source={{ uri: profile.avatarUrl }}
+                  source={{ uri: resolvedAvatarUrl }}
                   style={styles.avatar}
                   contentFit="cover"
                   transition={200}
@@ -450,9 +447,9 @@ export default function UserProfileScreen({ route, navigation }) {
                 {reviews.map((item) => (
                   <View key={item._id} style={[styles.reviewCard, { backgroundColor: cardBg, borderColor: cardBorder }]}>
                     <View style={styles.reviewHeader}>
-                      {item.author?.avatarUrl && !item.author.avatarUrl.includes('/mock_') ? (
+                      {resolveMediaUrl(item.author?.avatarUrl) ? (
                         <ExpoImage
-                          source={{ uri: item.author.avatarUrl }}
+                          source={{ uri: resolveMediaUrl(item.author?.avatarUrl) }}
                           style={styles.reviewAvatar}
                           contentFit="cover"
                         />

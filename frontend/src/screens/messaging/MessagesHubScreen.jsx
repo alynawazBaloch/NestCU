@@ -11,9 +11,11 @@ import {
   RefreshControl
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useIsFocused } from '@react-navigation/native';
 import { Feather } from '@expo/vector-icons';
+import { Image as ExpoImage } from 'expo-image';
 import { colors, spacing, typography, radii, shadows } from '../../theme';
-import api from '../../utils/api';
+import api, { resolveMediaUrl } from '../../utils/api';
 import { useAuthStore } from '../../store/authStore';
 import { useSocket } from '../../context/SocketContext';
 import { useTabBarScroll } from '../../context/TabBarScrollContext';
@@ -24,10 +26,12 @@ export default function MessagesHubScreen({ navigation }) {
   const { on, off } = useSocket();
   const { handleTabBarScroll } = useTabBarScroll();
 
+  const isFocused = useIsFocused();
   const [loading, setLoading] = useState(true);
   const [conversations, setConversations] = useState([]);
   const [search, setSearch] = useState('');
   const [refreshing, setRefreshing] = useState(false);
+  const [failedAvatars, setFailedAvatars] = useState({});
 
   const syncUnreadTotal = (convList) => {
     const myId = (currentUser?._id || currentUser?.id)?.toString();
@@ -52,6 +56,12 @@ export default function MessagesHubScreen({ navigation }) {
       setRefreshing(false);
     }
   };
+
+  useEffect(() => {
+    if (isFocused) {
+      fetchConversations();
+    }
+  }, [isFocused]);
 
   useEffect(() => {
     fetchConversations();
@@ -138,7 +148,8 @@ export default function MessagesHubScreen({ navigation }) {
   };
 
   const getRecipient = (conv) => {
-    return conv.participants?.find(p => p._id !== currentUser?._id);
+    const myId = (currentUser?._id || currentUser?.id)?.toString();
+    return conv.participants?.find(p => (p?._id || p?.id)?.toString() !== myId);
   };
 
   const getFormattedTime = (dateStr) => {
@@ -164,9 +175,12 @@ export default function MessagesHubScreen({ navigation }) {
     const recipient = getRecipient(item);
     if (!recipient) return null;
 
-    const unreadCount = item.unreadCounts?.[currentUser?._id] || 0;
+    const myId = (currentUser?._id || currentUser?.id)?.toString();
+    const unreadCount = item.unreadCounts?.[myId] || 0;
     const isUnread = unreadCount > 0;
-    const isLastMsgMine = item.lastMessage?.sender === currentUser?._id;
+    const isLastMsgMine = (item.lastMessage?.sender?._id || item.lastMessage?.sender)?.toString() === myId;
+    const recipientIdStr = (recipient._id || recipient.id)?.toString();
+    const avatarUri = !failedAvatars[recipientIdStr] ? resolveMediaUrl(recipient.avatarUrl) : null;
 
     return (
       <View style={styles.rowContainer}>
@@ -176,6 +190,7 @@ export default function MessagesHubScreen({ navigation }) {
             conversationId: item._id,
             recipientId: recipient._id,
             recipientName: recipient.name,
+            recipientAvatar: recipient.avatarUrl,
             context: item.context
           })}
           activeOpacity={0.7}
@@ -183,7 +198,17 @@ export default function MessagesHubScreen({ navigation }) {
           {/* Avatar with blue ring if unread */}
           <View style={[styles.avatarContainer, isUnread && styles.avatarUnreadRing]}>
             <View style={styles.avatar}>
-              <Text style={styles.avatarText}>{recipient.name?.charAt(0)}</Text>
+              {avatarUri ? (
+                <ExpoImage
+                  source={{ uri: avatarUri }}
+                  style={styles.avatarImage}
+                  contentFit="cover"
+                  transition={200}
+                  onError={() => setFailedAvatars(prev => ({ ...prev, [recipientIdStr]: true }))}
+                />
+              ) : (
+                <Text style={styles.avatarText}>{recipient.name?.charAt(0)?.toUpperCase()}</Text>
+              )}
             </View>
           </View>
 
@@ -313,8 +338,10 @@ const styles = StyleSheet.create({
     borderRadius: radii.full,
     backgroundColor: colors.primaryLight,
     alignItems: 'center',
-    justifyContent: 'center'
+    justifyContent: 'center',
+    overflow: 'hidden'
   },
+  avatarImage: { width: '100%', height: '100%' },
   avatarText: { ...typography.h3, color: colors.primary, fontWeight: '700' },
   rowHeader: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 4 },
   nameText: { ...typography.body, fontWeight: '600', color: colors.text },

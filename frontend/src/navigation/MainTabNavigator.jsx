@@ -31,7 +31,7 @@ import BottomSheet from '../components/animated/BottomSheet';
 import { useAuthStore } from '../store/authStore';
 import { useSocket } from '../context/SocketContext';
 import { useTabBarScroll } from '../context/TabBarScrollContext';
-import api from '../utils/api';
+import api, { resolveMediaUrl } from '../utils/api';
 import { colors, spacing, typography, getTheme } from '../theme';
 import { triggerHaptic } from '../utils/haptics';
 
@@ -305,12 +305,8 @@ function LiquidGlassTabBar({
     };
   });
 
-  const hasValidAvatar = Boolean(
-    user?.avatarUrl &&
-    typeof user.avatarUrl === 'string' &&
-    !user.avatarUrl.includes('/mock_') &&
-    !avatarError
-  );
+  const resolvedTabAvatarUrl = resolveMediaUrl(user?.avatarUrl);
+  const hasValidAvatar = Boolean(resolvedTabAvatarUrl && !avatarError);
 
   const bottomOffset = Math.max(insets.bottom + 8, OUTER_MARGIN);
   const activeRoute = state.routes[state.index];
@@ -482,7 +478,7 @@ function LiquidGlassTabBar({
                         ]}
                       >
                         <ExpoImage
-                          source={{ uri: user.avatarUrl }}
+                          source={{ uri: resolvedTabAvatarUrl }}
                           style={styles.profileThumbImg}
                           contentFit="cover"
                           transition={150}
@@ -556,7 +552,7 @@ function LiquidGlassTabBar({
                     ]}
                   >
                     <ExpoImage
-                      source={{ uri: user.avatarUrl }}
+                      source={{ uri: resolvedTabAvatarUrl }}
                       style={styles.profileThumbImg}
                       contentFit="cover"
                       onError={() => setAvatarError(true)}

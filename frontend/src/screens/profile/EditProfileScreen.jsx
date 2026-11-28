@@ -16,7 +16,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { Feather } from '@expo/vector-icons';
 import { Image as ExpoImage } from 'expo-image';
 import { colors, spacing, typography, radii, shadows, getTheme } from '../../theme';
-import api from '../../utils/api';
+import api, { resolveMediaUrl } from '../../utils/api';
 import { useAuthStore } from '../../store/authStore';
 import { triggerHaptic } from '../../utils/haptics';
 
@@ -472,7 +472,8 @@ export default function EditProfileScreen({ navigation }) {
   }
 
   const isSaveDisabled = !hasChanges() || saving || uploading || Object.keys(errors).length > 0;
-  const activeAvatarUri = photoUri || (avatarUrl && !avatarUrl.includes('/mock_') && !avatarLoadError ? avatarUrl : null);
+  const resolvedSavedAvatar = resolveMediaUrl(avatarUrl);
+  const activeAvatarUri = photoUri || (!avatarLoadError ? resolvedSavedAvatar : null);
 
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: isDark ? activeColors.background : '#FFFFFF' }]}>
