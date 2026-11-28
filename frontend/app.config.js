@@ -28,7 +28,7 @@ export default {
         "WRITE_EXTERNAL_STORAGE"
       ],
       adaptiveIcon: {
-        backgroundColor: "#E6F4FE",
+        backgroundColor: "#F5F4EF",
         foregroundImage: "./assets/android-icon-foreground.png",
         backgroundImage: "./assets/android-icon-background.png",
         monochromeImage: "./assets/android-icon-monochrome.png"
@@ -52,7 +52,7 @@ export default {
         {
           image: "./assets/splash-icon.png",
           resizeMode: "contain",
-          backgroundColor: "#2563EB"
+          backgroundColor: "#F5F4EF"
         }
       ],
       [
@@ -75,6 +75,12 @@ export default {
         }
       ]
     ],
+    updates: {
+      url: "https://u.expo.dev/7a762984-011f-4000-affd-e388a2de5871"
+    },
+    runtimeVersion: {
+      policy: "appVersion"
+    },
     extra: {
       eas: {
         projectId: process.env.EAS_PROJECT_ID || "7a762984-011f-4000-affd-e388a2de5871"
