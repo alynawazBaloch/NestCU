@@ -77,7 +77,7 @@ export default {
     ],
     extra: {
       eas: {
-        ...(process.env.EAS_PROJECT_ID ? { projectId: process.env.EAS_PROJECT_ID } : {})
+        projectId: process.env.EAS_PROJECT_ID || "7a762984-011f-4000-affd-e388a2de5871"
       }
     }
   }
