@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useRef, useState } from 'r
 import io from 'socket.io-client';
 import { useAuthStore } from '../store/authStore';
 import { getToken } from '../utils/secureStore';
+import Constants from 'expo-constants';
 import { API_URL } from '../utils/api';
 
 export const SocketContext = createContext(null);
@@ -24,8 +25,14 @@ export const SocketProvider = ({ children }) => {
 
     const connectSocket = async () => {
       const token = await getToken('nestcu_access_token');
-      // Derive socket url from API url
-      const SOCKET_URL = API_URL.replace('/api', '');
+      // Derive socket url cleanly from API url (using Render fallback in non-dev builds)
+      const fallbackOrigin = (Constants.expoConfig?.extra?.apiUrl || 'https://nestcu.onrender.com')
+        .trim()
+        .replace(/\/api\/?$/, '')
+        .replace(/\/+$/, '');
+      const derivedOrigin = API_URL.replace(/\/api\/?$/, '').replace(/\/+$/, '');
+      const isLocalOrigin = /^https?:\/\/(localhost|127\.0\.0\.1|\d{1,3}(?:\.\d{1,3}){3})(:\d+)?$/i.test(derivedOrigin);
+      const SOCKET_URL = !__DEV__ && isLocalOrigin ? fallbackOrigin : derivedOrigin;
 
       if (socketRef.current) {
         socketRef.current.disconnect();

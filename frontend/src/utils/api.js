@@ -7,6 +7,7 @@ import { navigationRef, resetTo } from './navigationRef';
 
 // Current host machine IP on local Wi-Fi network (fallback)
 const LOCAL_WIFI_IP = '192.168.100.12';
+const DEFAULT_RENDER_URL = 'https://nestcu.onrender.com';
 
 const isExpoTunnelHost = (host) => Boolean(host && /\.(expo\.app|exp\.direct)$/i.test(host));
 
@@ -15,56 +16,62 @@ const isUsableLanHost = (host) => {
   return !/\.(expo\.app|exp\.direct|ngrok\.io|ngrok-free\.app|trycloudflare\.com|loca\.lt)$/i.test(host);
 };
 
-// Detect host dynamically: prioritize EXPO_PUBLIC_API_URL, with tunnel proxy or LAN detection in __DEV__
+const normalizeApiUrl = (rawUrl) => {
+  const trimmed = String(rawUrl || '').trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  return trimmed.endsWith('/api') ? trimmed : `${trimmed}/api`;
+};
+
+// Detect host dynamically: prioritize EXPO_PUBLIC_API_URL, Render in non-dev builds, and Metro/LAN in __DEV__
 const getBaseUrl = () => {
   // 1. Prioritize explicit environment variable (required for production/preview release builds)
   if (process.env.EXPO_PUBLIC_API_URL) {
-    const raw = process.env.EXPO_PUBLIC_API_URL.trim().replace(/\/+$/, '');
-    return raw.endsWith('/api') ? raw : `${raw}/api`;
+    return normalizeApiUrl(process.env.EXPO_PUBLIC_API_URL);
   }
 
-  // 2. Web local dev
+  // 2. Non-dev builds must always use the configured Render URL (never localhost or a LAN IP)
+  if (!__DEV__) {
+    const configApiUrl = Constants.expoConfig?.extra?.apiUrl;
+    return normalizeApiUrl(configApiUrl || DEFAULT_RENDER_URL);
+  }
+
+  // 3. Web local dev
   if (Platform.OS === 'web') {
     return 'http://localhost:5000/api';
   }
 
-  // 3. Dynamic host detection ONLY when running in local development mode (__DEV__)
-  if (__DEV__) {
-    try {
-      const hostUri = Constants.expoConfig?.hostUri || Constants.manifest2?.extra?.expoGo?.debuggerHost || Constants.manifest?.debuggerHost;
-      if (hostUri) {
-        const host = hostUri.split(':')[0];
-        if (isExpoTunnelHost(host)) {
-          return `https://${host}/api`;
-        }
-        if (isUsableLanHost(host)) {
-          return `http://${host}:5000/api`;
-        }
+  // 4. Dynamic host detection ONLY when running in local development mode (__DEV__)
+  try {
+    const hostUri = Constants.expoConfig?.hostUri || Constants.manifest2?.extra?.expoGo?.debuggerHost || Constants.manifest?.debuggerHost;
+    if (hostUri) {
+      const host = hostUri.split(':')[0];
+      if (isExpoTunnelHost(host)) {
+        return `https://${host}/api`;
       }
-    } catch (e) {
-      // ignore
-    }
-
-    try {
-      const scriptURL = NativeModules.SourceCode?.scriptURL;
-      if (scriptURL) {
-        const host = scriptURL.split('://')[1]?.split(':')[0];
-        if (isExpoTunnelHost(host)) {
-          return `https://${host}/api`;
-        }
-        if (isUsableLanHost(host)) {
-          return `http://${host}:5000/api`;
-        }
+      if (isUsableLanHost(host)) {
+        return `http://${host}:5000/api`;
       }
-    } catch (e) {
-      // Fallback if NativeModules is unreadable
     }
-
-    return `http://${LOCAL_WIFI_IP}:5000/api`;
+  } catch (e) {
+    // ignore
   }
 
-  // 4. Fallback in production build if env was missing
-  return 'https://nestcu-backend.onrender.com/api';
+  try {
+    const scriptURL = NativeModules.SourceCode?.scriptURL;
+    if (scriptURL) {
+      const host = scriptURL.split('://')[1]?.split(':')[0];
+      if (isExpoTunnelHost(host)) {
+        return `https://${host}/api`;
+      }
+      if (isUsableLanHost(host)) {
+        return `http://${host}:5000/api`;
+      }
+    }
+  } catch (e) {
+    // Fallback if NativeModules is unreadable
+  }
+
+  return `http://${LOCAL_WIFI_IP}:5000/api`;
 };
 
 const API_URL = getBaseUrl();
@@ -86,7 +93,7 @@ const resolveMediaUrl = (url) => {
 
 const api = axios.create({
   baseURL: API_URL,
-  timeout: 12000,
+  timeout: 45000,
   headers: {
     'Content-Type': 'application/json',
   },
@@ -194,9 +201,11 @@ api.interceptors.response.use(
           }
 
           // Call the refresh endpoint directly from axios to avoid interceptor loop
-          const response = await axios.post(`${API_URL}/auth/refresh-token`, {
-            token: refreshToken,
-          });
+          const response = await axios.post(
+            `${API_URL}/auth/refresh-token`,
+            { token: refreshToken },
+            { timeout: 45000 }
+          );
 
           const { accessToken, refreshToken: newRefreshToken } = response.data;
 

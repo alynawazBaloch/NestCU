@@ -82,6 +82,7 @@ export default {
       policy: "appVersion"
     },
     extra: {
+      apiUrl: process.env.EXPO_PUBLIC_API_URL || "https://nestcu.onrender.com",
       eas: {
         projectId: process.env.EAS_PROJECT_ID || "7a762984-011f-4000-affd-e388a2de5871"
       }

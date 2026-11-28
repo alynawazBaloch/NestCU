@@ -128,8 +128,15 @@ export default function LoginScreen({ navigation, route }) {
     } catch (error) {
       setLoading(false);
       const status = error.response ? error.response.status : null;
-      const errorMsg = error.response?.data?.error || 
-        (!error.response ? 'Cannot connect to NestCU server. Check network connection.' : 'Login failed');
+      const isTimeout = error.code === 'ECONNABORTED' || /timeout/i.test(error.message || '');
+      const serverMsg = error.response?.data?.message || error.response?.data?.error;
+      const errorMsg =
+        serverMsg ||
+        (!error.response
+          ? isTimeout
+            ? 'Server is taking longer than expected to respond (it may be waking up). Please try again.'
+            : 'Cannot connect to NestCU server. Check your internet connection and try again.'
+          : 'Login failed');
 
       if (status === 401) {
         toastRef.current.show('Incorrect email or password', 'error');
@@ -159,7 +166,12 @@ export default function LoginScreen({ navigation, route }) {
                       email: activeEmail
                     });
                   } catch (resendErr) {
-                    const rMsg = resendErr.response?.data?.error || 'Failed to send code.';
+                    const rMsg =
+                      resendErr.response?.data?.message ||
+                      resendErr.response?.data?.error ||
+                      (!resendErr.response
+                        ? 'Cannot reach NestCU server. Check your internet connection and try again.'
+                        : 'Failed to send code.');
                     toastRef.current.show(rMsg, 'error');
                   }
                 } 
@@ -222,7 +234,11 @@ export default function LoginScreen({ navigation, route }) {
             setHasBiometrics(false);
             toastRef.current.show('Session expired. Please log in with your password.', 'warning');
           } else {
-            toastRef.current.show('Cannot reach server. Please try again.', 'error');
+            const rMsg =
+              refreshErr.response?.data?.message ||
+              refreshErr.response?.data?.error ||
+              'Cannot reach server (it may be waking up or offline). Please try again.';
+            toastRef.current.show(rMsg, 'error');
           }
         }
       } else {
