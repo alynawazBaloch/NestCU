@@ -33,7 +33,7 @@ export const SocketProvider = ({ children }) => {
 
       socketRef.current = io(SOCKET_URL, {
         auth: { token },
-        transports: ['websocket'],
+        transports: ['polling', 'websocket'],
         reconnection: true,
         reconnectionAttempts: Infinity,
         reconnectionDelay: 1000,

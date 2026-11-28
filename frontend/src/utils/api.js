@@ -8,13 +8,14 @@ import { navigationRef, resetTo } from './navigationRef';
 // Current host machine IP on local Wi-Fi network (fallback)
 const LOCAL_WIFI_IP = '192.168.100.12';
 
+const isExpoTunnelHost = (host) => Boolean(host && /\.(expo\.app|exp\.direct)$/i.test(host));
+
 const isUsableLanHost = (host) => {
   if (!host || host === 'localhost' || host === '127.0.0.1') return false;
-  // Expo/public tunnel hosts only proxy Metro (port 8081), not the local backend on port 5000
   return !/\.(expo\.app|exp\.direct|ngrok\.io|ngrok-free\.app|trycloudflare\.com|loca\.lt)$/i.test(host);
 };
 
-// Detect host dynamically: prioritize EXPO_PUBLIC_API_URL, with LAN detection in __DEV__
+// Detect host dynamically: prioritize EXPO_PUBLIC_API_URL, with tunnel proxy or LAN detection in __DEV__
 const getBaseUrl = () => {
   // 1. Prioritize explicit environment variable (required for production/preview release builds)
   if (process.env.EXPO_PUBLIC_API_URL) {
@@ -27,12 +28,15 @@ const getBaseUrl = () => {
     return 'http://localhost:5000/api';
   }
 
-  // 3. Dynamic LAN detection ONLY when running in local development mode (__DEV__)
+  // 3. Dynamic host detection ONLY when running in local development mode (__DEV__)
   if (__DEV__) {
     try {
       const hostUri = Constants.expoConfig?.hostUri || Constants.manifest2?.extra?.expoGo?.debuggerHost || Constants.manifest?.debuggerHost;
       if (hostUri) {
         const host = hostUri.split(':')[0];
+        if (isExpoTunnelHost(host)) {
+          return `https://${host}/api`;
+        }
         if (isUsableLanHost(host)) {
           return `http://${host}:5000/api`;
         }
@@ -45,6 +49,9 @@ const getBaseUrl = () => {
       const scriptURL = NativeModules.SourceCode?.scriptURL;
       if (scriptURL) {
         const host = scriptURL.split('://')[1]?.split(':')[0];
+        if (isExpoTunnelHost(host)) {
+          return `https://${host}/api`;
+        }
         if (isUsableLanHost(host)) {
           return `http://${host}:5000/api`;
         }
