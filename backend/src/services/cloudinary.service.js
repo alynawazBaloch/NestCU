@@ -27,11 +27,28 @@ const saveLocalDevFile = (buffer, folder, ext) => {
 
 const isConfigured = Boolean(
   process.env.CLOUDINARY_CLOUD_NAME &&
+  !['nestcu', 'your_cloud_name', 'placeholder', 'demo'].includes(String(process.env.CLOUDINARY_CLOUD_NAME).trim().toLowerCase()) &&
   process.env.CLOUDINARY_API_KEY &&
   process.env.CLOUDINARY_API_SECRET &&
   process.env.CLOUDINARY_API_KEY !== '1234567890' &&
   process.env.CLOUDINARY_API_KEY !== 'your_api_key'
 );
+
+const isCloudinaryCredentialError = (error) => {
+  if (!error) return false;
+  if (error.http_code === 401) return true;
+  return /Invalid cloud_name|Invalid Signature|Unknown API key|Must supply api_key/i.test(error.message || '');
+};
+
+const saveLocalImageFallback = (buffer, folder) => {
+  const ext = detectImageExtension(buffer);
+  return saveLocalDevFile(buffer, folder || 'nestcu/uploads', ext);
+};
+
+const saveLocalFileFallback = (buffer, folder, filename) => {
+  const ext = (filename ? filename.split('.').pop() : 'pdf').replace(/[^a-zA-Z0-9]/g, '') || 'pdf';
+  return saveLocalDevFile(buffer, folder || 'nestcu/resources', ext);
+};
 
 if (process.env.NODE_ENV === 'production') {
   if (!process.env.CLOUDINARY_CLOUD_NAME || !process.env.CLOUDINARY_API_KEY || !process.env.CLOUDINARY_API_SECRET) {
@@ -76,9 +93,7 @@ const uploadImageBuffer = (buffer, options = {}) => {
     // In local development without real Cloudinary credentials, store the real file locally so images render
     if (!isConfigured && process.env.NODE_ENV !== 'production') {
       try {
-        const ext = detectImageExtension(buffer);
-        const localUrl = saveLocalDevFile(buffer, options.folder || 'nestcu/uploads', ext);
-        return resolve(localUrl);
+        return resolve(saveLocalImageFallback(buffer, options.folder));
       } catch (localErr) {
         return reject(localErr);
       }
@@ -93,6 +108,14 @@ const uploadImageBuffer = (buffer, options = {}) => {
 
     const stream = cloudinary.uploader.upload_stream(uploadOptions, (error, result) => {
       if (error) {
+        if (process.env.NODE_ENV !== 'production' && isCloudinaryCredentialError(error)) {
+          try {
+            console.warn('Cloudinary credentials invalid in dev, falling back to local storage:', error.message);
+            return resolve(saveLocalImageFallback(buffer, options.folder));
+          } catch (localErr) {
+            return reject(localErr);
+          }
+        }
         console.error('Cloudinary upload error:', error);
         return reject(error);
       }
@@ -134,9 +157,7 @@ const uploadFileBuffer = (buffer, options = {}) => {
 
     if (!isConfigured && process.env.NODE_ENV !== 'production') {
       try {
-        const ext = (options.filename ? options.filename.split('.').pop() : 'pdf').replace(/[^a-zA-Z0-9]/g, '') || 'pdf';
-        const localUrl = saveLocalDevFile(buffer, options.folder || 'nestcu/resources', ext);
-        return resolve(localUrl);
+        return resolve(saveLocalFileFallback(buffer, options.folder, options.filename));
       } catch (localErr) {
         return reject(localErr);
       }
@@ -151,6 +172,14 @@ const uploadFileBuffer = (buffer, options = {}) => {
 
     const stream = cloudinary.uploader.upload_stream(uploadOptions, (error, result) => {
       if (error) {
+        if (process.env.NODE_ENV !== 'production' && isCloudinaryCredentialError(error)) {
+          try {
+            console.warn('Cloudinary credentials invalid in dev, falling back to local file storage:', error.message);
+            return resolve(saveLocalFileFallback(buffer, options.folder, options.filename));
+          } catch (localErr) {
+            return reject(localErr);
+          }
+        }
         console.error('Cloudinary file upload error:', error);
         return reject(error);
       }
