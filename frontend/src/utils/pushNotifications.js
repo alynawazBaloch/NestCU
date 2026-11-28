@@ -33,6 +33,14 @@ export async function registerForPushNotificationsAsync() {
       return null;
     }
 
+    // Remote push notifications are unavailable in Expo Go on Android since SDK 53
+    const isExpoGo =
+      Constants.executionEnvironment === 'storeClient' ||
+      Constants.appOwnership === 'expo';
+    if (Platform.OS === 'android' && isExpoGo) {
+      return null;
+    }
+
     // Check existing permissions
     const { status: existingStatus } = await Notifications.getPermissionsAsync();
     let finalStatus = existingStatus;
