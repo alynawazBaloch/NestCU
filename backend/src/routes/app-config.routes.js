@@ -14,7 +14,7 @@ router.get('/', async (req, res, next) => {
         latestVersion: process.env.APP_LATEST_VERSION || '1.0.0',
         maintenance: process.env.MAINTENANCE_MODE === 'true',
         message: 'NestCU is currently undergoing scheduled maintenance. Please check back shortly.',
-        updateUrl: 'https://github.com/tayabawan19/NestCU/releases'
+        updateUrl: 'https://github.com/alynawazBaloch/NestCU/releases'
       });
     }
 

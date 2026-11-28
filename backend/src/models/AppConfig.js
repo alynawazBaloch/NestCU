@@ -26,7 +26,7 @@ const appConfigSchema = new mongoose.Schema({
   },
   updateUrl: {
     type: String,
-    default: 'https://github.com/tayabawan19/NestCU/releases'
+    default: 'https://github.com/alynawazBaloch/NestCU/releases'
   }
 }, {
   timestamps: true

@@ -85,7 +85,7 @@ export default function AppConfigGate({ children }) {
           </Text>
           <TouchableOpacity
             style={styles.primaryBtn}
-            onPress={() => Linking.openURL(config.updateUrl || 'https://github.com/tayabawan19/NestCU/releases')}
+            onPress={() => Linking.openURL(config.updateUrl || 'https://github.com/alynawazBaloch/NestCU/releases')}
           >
             <Feather name="arrow-up-circle" size={18} color="#fff" style={{ marginRight: 8 }} />
             <Text style={styles.primaryBtnText}>Update Now</Text>
