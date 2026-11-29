@@ -363,11 +363,17 @@ export default function HostelListScreen({ navigation }) {
                   <View style={{ flex: 1, justifyContent: 'center' }}>
                     <View style={styles.previewTitleRow}>
                       <Text style={styles.previewTitle} numberOfLines={1}>{selectedHostelPin.name}</Text>
-                      <View style={[styles.genderBadgeMini, { backgroundColor: getGenderColor(selectedHostelPin.genderPolicy) + '20' }]}>
-                        <Text style={[styles.genderBadgeMiniText, { color: getGenderColor(selectedHostelPin.genderPolicy) }]}>
-                          {selectedHostelPin.genderPolicy?.toUpperCase()}
-                        </Text>
-                      </View>
+                      {(selectedHostelPin.status === 'pending' || selectedHostelPin.status === 're_review') ? (
+                        <View style={styles.pendingBadge}>
+                          <Text style={styles.pendingBadgeText}>Pending Approval</Text>
+                        </View>
+                      ) : (
+                        <View style={[styles.genderBadgeMini, { backgroundColor: getGenderColor(selectedHostelPin.genderPolicy) + '20' }]}>
+                          <Text style={[styles.genderBadgeMiniText, { color: getGenderColor(selectedHostelPin.genderPolicy) }]}>
+                            {selectedHostelPin.genderPolicy?.toUpperCase()}
+                          </Text>
+                        </View>
+                      )}
                     </View>
 
                     <Text style={styles.previewDistance} numberOfLines={1}>
@@ -438,6 +444,12 @@ export default function HostelListScreen({ navigation }) {
                         <View style={[styles.genderTag, { backgroundColor: genderCol }]}>
                           <Text style={styles.genderTagText}>{item.genderPolicy?.toUpperCase()}</Text>
                         </View>
+                        {(item.status === 'pending' || item.status === 're_review') && (
+                          <View style={styles.pendingOverlayTag}>
+                            <Feather name="clock" size={10} color="#92400E" style={{ marginRight: 4 }} />
+                            <Text style={styles.pendingOverlayText}>Pending Approval</Text>
+                          </View>
+                        )}
                         {item.isCameraUploaded && (
                           <View style={styles.recentPhotosPill}>
                             <Feather name="camera" size={10} color="#FFFFFF" style={{ marginRight: 3 }} />
@@ -761,6 +773,30 @@ const styles = StyleSheet.create({
     borderRadius: radii.full,
   },
   genderTagText: { color: '#FFFFFF', fontSize: 10, fontWeight: '800' },
+  pendingOverlayTag: {
+    position: 'absolute',
+    top: spacing.sm,
+    right: spacing.sm,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FEF3C7',
+    borderWidth: 1,
+    borderColor: '#F59E0B',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: radii.full,
+  },
+  pendingOverlayText: { color: '#92400E', fontSize: 10, fontWeight: '800', includeFontPadding: false },
+  pendingBadge: {
+    backgroundColor: '#FEF3C7',
+    borderWidth: 1,
+    borderColor: '#F59E0B',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: radii.xs,
+    marginLeft: 4,
+  },
+  pendingBadgeText: { color: '#92400E', fontSize: 9, fontWeight: '800', includeFontPadding: false },
   recentPhotosPill: {
     position: 'absolute',
     bottom: spacing.sm,

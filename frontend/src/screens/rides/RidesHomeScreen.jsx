@@ -145,7 +145,7 @@ export default function RidesHomeScreen({ navigation }) {
   const fetchRides = useCallback(async () => {
     setLoading(true);
     try {
-      const url = `/rides?from=${encodeURIComponent(fromQuery)}&to=${encodeURIComponent(toQuery)}&minSeats=${minSeats}&exclude=me&sameGenderOnly=${sameGenderFilter}`;
+      const url = `/rides?from=${encodeURIComponent(fromQuery)}&to=${encodeURIComponent(toQuery)}&minSeats=${minSeats}&sameGenderOnly=${sameGenderFilter}`;
       const response = await api.get(url);
       const data = response.data;
       const list = Array.isArray(data) ? data : (Array.isArray(data?.rides) ? data.rides : []);
@@ -203,6 +203,11 @@ export default function RidesHomeScreen({ navigation }) {
     const currentUserId = user?._id?.toString() || user?.id?.toString();
     if (!currentUserId) return { type: 'default', label: 'Request Ride', disabled: false, variant: 'primary' };
 
+    const driverId = (ride.driver?._id || ride.driver)?.toString();
+    if (driverId && driverId === currentUserId) {
+      return { type: 'own', label: 'Your Ride · Manage', disabled: false, variant: 'outline' };
+    }
+
     const passengerEntry = ride.passengers?.find(p => {
       const pId = (p.user?._id || p.user)?.toString();
       return pId === currentUserId;
@@ -234,10 +239,13 @@ export default function RidesHomeScreen({ navigation }) {
   };
 
   const handleRequestOrWaitlist = async (ride) => {
+    const userState = getRideUserState(ride);
+    if (userState.type === 'own') {
+      navigation.navigate('RideDetail', { id: ride._id });
+      return;
+    }
     if (requestingRideId) return; // Prevent duplicate rapid taps
     setRequestingRideId(ride._id);
-
-    const userState = getRideUserState(ride);
 
     try {
       if (userState.type === 'waitlistable') {

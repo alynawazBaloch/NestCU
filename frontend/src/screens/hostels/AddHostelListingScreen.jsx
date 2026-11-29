@@ -203,33 +203,76 @@ export default function AddHostelListingScreen({ route, navigation }) {
     setLoading(true);
 
     try {
-      const payload = {
-        name: name.trim(),
-        address: address.trim(),
-        distanceFromCUI: parseFloat(distance),
-        pricePerMonth: parseFloat(price),
-        genderPolicy: genderPolicy.toLowerCase(),
-        amenities,
-        description: description.trim(),
-        contactNumber: contact.trim(),
-        coordinates,
-        photos: photos.length > 0 ? photos : ['https://images.unsplash.com/photo-1555854877-bab0e564b8d5?w=800'],
-        isCameraUploaded
-      };
+      const localPhotos = photos.filter((uri) => typeof uri === 'string' && /^(file:|content:|ph:)/i.test(uri));
+      const remotePhotos = photos.filter((uri) => typeof uri === 'string' && !/^(file:|content:|ph:)/i.test(uri));
 
       if (editHostel?._id) {
+        const payload = {
+          name: name.trim(),
+          address: address.trim(),
+          distanceFromCUI: parseFloat(distance),
+          pricePerMonth: parseFloat(price),
+          genderPolicy: genderPolicy.toLowerCase(),
+          amenities,
+          description: description.trim(),
+          contactNumber: contact.trim(),
+          coordinates,
+          photos: photos.length > 0 ? photos : ['https://images.unsplash.com/photo-1555854877-bab0e564b8d5?w=800'],
+          isCameraUploaded
+        };
         await api.put(`/hostels/${editHostel._id}`, payload);
         toastRef.current?.show('Listing updated and submitted for review!', 'success');
+      } else if (localPhotos.length > 0) {
+        const formData = new FormData();
+        formData.append('name', name.trim());
+        formData.append('address', address.trim());
+        formData.append('distanceFromCUI', String(parseFloat(distance)));
+        formData.append('pricePerMonth', String(parseFloat(price)));
+        formData.append('genderPolicy', genderPolicy.toLowerCase());
+        formData.append('amenities', amenities.join(','));
+        formData.append('description', description.trim());
+        formData.append('contactNumber', contact.trim());
+        formData.append('coordinates', JSON.stringify(coordinates));
+        formData.append('isCameraUploaded', String(isCameraUploaded));
+        remotePhotos.forEach((url) => formData.append('photos', url));
+        localPhotos.forEach((uri, idx) => {
+          formData.append('photos', {
+            uri,
+            name: `hostel_${Date.now()}_${idx}.jpg`,
+            type: 'image/jpeg',
+          });
+        });
+        await api.post('/hostels', formData, { timeout: 60000 });
+        toastRef.current?.show('Hostel submitted! Shown with Pending Approval badge.', 'success');
       } else {
+        const payload = {
+          name: name.trim(),
+          address: address.trim(),
+          distanceFromCUI: parseFloat(distance),
+          pricePerMonth: parseFloat(price),
+          genderPolicy: genderPolicy.toLowerCase(),
+          amenities,
+          description: description.trim(),
+          contactNumber: contact.trim(),
+          coordinates,
+          photos: remotePhotos.length > 0 ? remotePhotos : ['https://images.unsplash.com/photo-1555854877-bab0e564b8d5?w=800'],
+          isCameraUploaded
+        };
         await api.post('/hostels', payload);
-        toastRef.current?.show('Listing submitted for admin review!', 'success');
+        toastRef.current?.show('Hostel submitted! Shown with Pending Approval badge.', 'success');
       }
 
       setLoading(false);
 
       setTimeout(() => {
-        navigation.replace('MyHostelListings');
-      }, 1500);
+        if (editHostel?._id) {
+          navigation.replace('MyHostelListings');
+        } else if (navigation.canGoBack()) {
+          navigation.goBack();
+        } else {
+          navigation.replace('HostelList');
+        }
+      }, 1200);
     } catch (err) {
       setLoading(false);
       const msg = err.response?.data?.error || 'Failed to submit listing';

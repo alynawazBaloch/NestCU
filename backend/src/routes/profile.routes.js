@@ -64,7 +64,52 @@ const isValidImageBuffer = (buffer) => {
   return false;
 };
 
-// GET /api/profile/me - get current user profile details
+// Shared live stats computation across Books, Tech, Hostels, Rides, and Academic posts
+const computeUserProfileStats = async (userId) => {
+  const [
+    ridesCompleted,
+    ridesCreated,
+    hostelsCount,
+    booksCount,
+    techCount,
+    fypCount,
+    codingCount,
+    resourcesCount,
+    booksSold,
+    techSold,
+  ] = await Promise.all([
+    Ride.countDocuments({ driver: userId, status: 'completed', isDeleted: { $ne: true } }),
+    Ride.countDocuments({ driver: userId, status: { $nin: ['cancelled', 'expired'] }, isDeleted: { $ne: true } }),
+    Hostel.countDocuments({ owner: userId, isDeleted: { $ne: true } }),
+    Book.countDocuments({ seller: userId, isDeleted: { $ne: true } }),
+    TechItem.countDocuments({ seller: userId, isDeleted: { $ne: true } }),
+    FYPPost.countDocuments({ author: userId, isDeleted: { $ne: true } }),
+    CodingQuestion.countDocuments({ author: userId, isDeleted: { $ne: true } }),
+    StudyResource.countDocuments({ uploader: userId, isDeleted: { $ne: true } }),
+    Book.countDocuments({ seller: userId, status: 'sold', isDeleted: { $ne: true } }),
+    TechItem.countDocuments({ seller: userId, status: 'sold', isDeleted: { $ne: true } }),
+  ]);
+
+  const academicCount = fypCount + codingCount + resourcesCount;
+  const postsCount = booksCount + techCount + hostelsCount + ridesCreated + academicCount;
+  const itemsSold = booksSold + techSold;
+  const totalListings = ridesCreated + hostelsCount + booksCount + techCount;
+
+  return {
+    rides: ridesCompleted,
+    ridesCompleted,
+    ridesCreated,
+    hostels: hostelsCount,
+    books: booksCount,
+    tech: techCount,
+    academic: academicCount,
+    posts: postsCount,
+    itemsSold,
+    totalListings,
+  };
+};
+
+// GET /api/profile/me (and /api/users/me) - get current user profile details
 router.get('/me', protect, async (req, res, next) => {
   try {
     const userId = req.user._id;
@@ -74,15 +119,7 @@ router.get('/me', protect, async (req, res, next) => {
       return res.status(404).json({ error: 'User not found.' });
     }
 
-    // Compute live stats precisely
-    const ridesCompleted = await Ride.countDocuments({ driver: userId, status: 'completed', isDeleted: false });
-    const hostelsCount = await Hostel.countDocuments({ owner: userId, isDeleted: false });
-    const booksCount = await Book.countDocuments({ seller: userId, isDeleted: false });
-    const techCount = await TechItem.countDocuments({ seller: userId, isDeleted: false });
-    const postsCount = await FYPPost.countDocuments({ author: userId, isDeleted: false });
-    const booksSold = await Book.countDocuments({ seller: userId, status: 'sold', isDeleted: false });
-    const techSold = await TechItem.countDocuments({ seller: userId, status: 'sold', isDeleted: false });
-    const itemsSold = booksSold + techSold;
+    const stats = await computeUserProfileStats(userId);
 
     // Calculate true average community rating
     const receivedReviews = await Review.find({ target: userId, isActive: true });
@@ -96,20 +133,9 @@ router.get('/me', protect, async (req, res, next) => {
       await user.save();
     }
 
-    const totalListings = ridesCompleted + hostelsCount + booksCount + techCount;
-
     res.status(200).json({
       user,
-      stats: {
-        rides: ridesCompleted,
-        ridesCompleted,
-        hostels: hostelsCount,
-        books: booksCount,
-        tech: techCount,
-        posts: postsCount,
-        itemsSold,
-        totalListings
-      },
+      stats,
       reviewCount
     });
   } catch (err) {
@@ -391,12 +417,21 @@ router.get('/activity', protect, async (req, res, next) => {
       });
     });
 
-    const tech = await TechItem.find({ seller: userId, isDeleted: false }).limit(5);
+    const tech = await TechItem.find({ seller: userId, isDeleted: { $ne: true } }).limit(5);
     tech.forEach(t => {
       activity.push({
         module: 'tech',
-        text: `Listed tech item "${t.title}"`,
+        text: `Listed tech item "${t.title || t.name || 'Tech Item'}"`,
         date: t.createdAt
+      });
+    });
+
+    const hostels = await Hostel.find({ owner: userId, isDeleted: { $ne: true } }).limit(5);
+    hostels.forEach(h => {
+      activity.push({
+        module: 'hostels',
+        text: `Listed hostel "${h.name}"`,
+        date: h.createdAt
       });
     });
 
@@ -840,15 +875,8 @@ router.get('/:id', protect, async (req, res, next) => {
       return res.status(404).json({ error: 'Account unavailable.' });
     }
 
-    // Compute live stats precisely
-    const ridesCompleted = await Ride.countDocuments({ driver: targetUserId, status: 'completed', isDeleted: false });
-    const hostelsCount = await Hostel.countDocuments({ owner: targetUserId, isDeleted: false });
-    const booksCount = await Book.countDocuments({ seller: targetUserId, isDeleted: false });
-    const techCount = await TechItem.countDocuments({ seller: targetUserId, isDeleted: false });
-    const postsCount = await FYPPost.countDocuments({ author: targetUserId, isDeleted: false });
-    const booksSold = await Book.countDocuments({ seller: targetUserId, status: 'sold', isDeleted: false });
-    const techSold = await TechItem.countDocuments({ seller: targetUserId, status: 'sold', isDeleted: false });
-    const itemsSold = booksSold + techSold;
+    // Compute live stats precisely across all modules
+    const stats = await computeUserProfileStats(targetUserId);
 
     // Fetch public listings
     const booksListings = await Book.find({ seller: targetUserId, isDeleted: false, status: 'available' }).limit(3);
@@ -895,15 +923,7 @@ router.get('/:id', protect, async (req, res, next) => {
 
     res.status(200).json({
       user: responseUser,
-      stats: {
-        rides: ridesCompleted,
-        ridesCompleted,
-        hostels: hostelsCount,
-        books: booksCount,
-        tech: techCount,
-        posts: postsCount,
-        itemsSold
-      },
+      stats,
       listings: [
         ...booksListings.map(b => ({ ...b.toObject(), itemType: 'book' })),
         ...techListings.map(t => ({ ...t.toObject(), itemType: 'tech' }))
@@ -930,19 +950,19 @@ router.post('/upload', protect, upload.single('photo'), async (req, res, next) =
     }
 
     const user = await User.findById(req.user._id);
+    const previousAvatarUrl = user?.avatarUrl;
 
-    // Delete previous avatar from Cloudinary if replacing
-    if (user && user.avatarUrl) {
-      await deleteCloudinaryImage(user.avatarUrl);
-    }
-
-    // Upload with square face-detection crop
+    // Upload new avatar to Cloudinary first (with square face-detection crop) before removing old asset
     let url = await uploadImageBuffer(req.file.buffer, {
       folder: 'nestcu/avatars',
       transformation: [
         { width: 400, height: 400, crop: 'fill', gravity: 'face' }
       ]
     });
+
+    if (process.env.NODE_ENV === 'production' && (!url || !url.startsWith('https://res.cloudinary.com/'))) {
+      return res.status(502).json({ error: 'Avatar upload did not return a permanent Cloudinary URL.' });
+    }
 
     if (url && url.startsWith('/uploads/')) {
       const host = req.get('host');
@@ -952,6 +972,10 @@ router.post('/upload', protect, upload.single('photo'), async (req, res, next) =
     if (user) {
       user.avatarUrl = url;
       await user.save();
+    }
+
+    if (previousAvatarUrl && previousAvatarUrl !== url) {
+      await deleteCloudinaryImage(previousAvatarUrl).catch(() => {});
     }
 
     res.status(200).json({ url });

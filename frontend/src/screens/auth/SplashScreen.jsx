@@ -122,6 +122,7 @@ export default function SplashScreen({ navigation }) {
             const latestAccessToken = (await getToken('nestcu_access_token')) || accessToken;
             const { user } = response.data;
             await setAuth(user, latestAccessToken, null);
+            useAuthStore.getState().fetchMe().catch(() => {});
             targetScreen = 'MainTab';
           } catch (error) {
             const status = error.response?.status;
@@ -154,6 +155,7 @@ export default function SplashScreen({ navigation }) {
                   }
                   if (verifiedUser) {
                     await setAuth(verifiedUser, newAccess, newRefresh);
+                    useAuthStore.getState().fetchMe().catch(() => {});
                     targetScreen = 'MainTab';
                   } else {
                     await clearAuth();

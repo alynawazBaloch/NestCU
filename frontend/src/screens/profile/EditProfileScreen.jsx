@@ -24,7 +24,7 @@ const DEPARTMENTS = ['BCS', 'BSE', 'BEE', 'MBA', 'BBA', 'BSCS', 'other'];
 const YEARS = ['1st Year', '2nd Year', '3rd Year', '4th Year'];
 
 export default function EditProfileScreen({ navigation }) {
-  const { user: authUser, setUser: setAuthUser, isDark } = useAuthStore();
+  const { user: authUser, setUser: setAuthUser, updateUser, isDark } = useAuthStore();
   const theme = getTheme(isDark);
   const activeColors = theme.colors;
 
@@ -329,7 +329,12 @@ export default function EditProfileScreen({ navigation }) {
         transformRequest: (data) => data,
         timeout: 60000
       });
-      return res.data.url;
+      const uploadedUrl = res.data?.url;
+      if (!uploadedUrl || typeof uploadedUrl !== 'string' || uploadedUrl.startsWith('file://')) {
+        throw new Error('Server did not return a permanent image URL');
+      }
+      updateUser({ avatarUrl: uploadedUrl });
+      return uploadedUrl;
     } catch (err) {
       console.warn('Photo upload failed:', err?.response?.data?.error || err?.message || err);
       setUploadError(err.response?.data?.error || 'Photo upload failed');
@@ -397,7 +402,9 @@ export default function EditProfileScreen({ navigation }) {
       const res = await api.put('/profile/me', updatePayload);
       const savedUser = res.data?.user;
       if (savedUser) {
-        setAuthUser(savedUser);
+        updateUser(savedUser, { allowClearAvatar: photoChanged && !finalAvatarUrl });
+      } else if (photoChanged) {
+        updateUser({ avatarUrl: finalAvatarUrl || '' }, { allowClearAvatar: !finalAvatarUrl });
       }
 
       // Sync baseline state so hasChanges() becomes false and never triggers "Discard Changes?"

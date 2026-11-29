@@ -159,6 +159,7 @@ app.use('/api/academic', require('./routes/academic.routes'));
 app.use('/api/notifications', require('./routes/notifications.routes'));
 app.use('/api/admin', require('./routes/admin.routes'));
 app.use('/api/profile', require('./routes/profile.routes'));
+app.use('/api/users', require('./routes/profile.routes'));
 app.use('/api/reports', require('./routes/reports.routes'));
 app.use('/api/app-config', require('./routes/app-config.routes'));
 

@@ -290,7 +290,7 @@ export default function PostRideScreen({ navigation }) {
       setShowSuccessAnim(true);
 
       setTimeout(() => {
-        navigation.navigate('RideDetail', { id: response.data.ride._id });
+        navigation.replace('RideDetail', { id: response.data.ride._id });
       }, 1500);
     } catch (error) {
       setLoading(false);

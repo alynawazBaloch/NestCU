@@ -2,7 +2,20 @@ import { create } from 'zustand';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { saveToken, deleteToken } from '../utils/secureStore';
 
-export const useAuthStore = create((set) => ({
+const mergeUserPreservingAvatar = (prevUser, nextUser, { allowClearAvatar = false } = {}) => {
+  if (!nextUser && !prevUser) return null;
+  if (!nextUser) return prevUser;
+  const base = { ...(prevUser || {}), ...nextUser };
+  const incomingAvatar = nextUser.avatarUrl;
+
+  if (!allowClearAvatar && (incomingAvatar === null || incomingAvatar === undefined || (incomingAvatar === '' && prevUser?.avatarUrl))) {
+    base.avatarUrl = prevUser?.avatarUrl || '';
+  }
+
+  return base;
+};
+
+export const useAuthStore = create((set, get) => ({
   user: null,
   isAuthenticated: false,
   pendingEmail: null,
@@ -22,40 +35,85 @@ export const useAuthStore = create((set) => ({
   setAuth: async (user, accessToken, refreshToken) => {
     if (accessToken) await saveToken('nestcu_access_token', accessToken);
     if (refreshToken) await saveToken('nestcu_refresh_token', refreshToken);
-    if (user) {
+
+    let cachedPrev = get().user;
+    if (!cachedPrev) {
       try {
-        await AsyncStorage.setItem('nestcu_cached_user', JSON.stringify(user));
+        const cachedStr = await AsyncStorage.getItem('nestcu_cached_user');
+        if (cachedStr) cachedPrev = JSON.parse(cachedStr);
+      } catch (e) {}
+    }
+
+    const mergedUser = mergeUserPreservingAvatar(cachedPrev, user);
+    if (mergedUser) {
+      try {
+        await AsyncStorage.setItem('nestcu_cached_user', JSON.stringify(mergedUser));
       } catch (e) {}
     }
     
     set({
-      user,
-      isAuthenticated: !!user,
+      user: mergedUser,
+      isAuthenticated: !!mergedUser,
     });
 
-    if (user) {
+    if (mergedUser) {
       import('../utils/pushNotifications')
         .then(m => m.syncPushTokenWithBackend())
         .catch(e => console.warn('Push sync error:', e?.message));
     }
   },
 
-  setUser: (user) => {
-    if (user) {
-      AsyncStorage.setItem('nestcu_cached_user', JSON.stringify(user)).catch(() => {});
+  updateUser: (updates, options = {}) => {
+    const mergedUser = mergeUserPreservingAvatar(get().user, updates, options);
+    if (mergedUser) {
+      AsyncStorage.setItem('nestcu_cached_user', JSON.stringify(mergedUser)).catch(() => {});
     }
-    set({ user });
-    if (user) {
+    set({ user: mergedUser });
+    return mergedUser;
+  },
+
+  setUser: (user, options = {}) => {
+    const mergedUser = mergeUserPreservingAvatar(get().user, user, options);
+    if (mergedUser) {
+      AsyncStorage.setItem('nestcu_cached_user', JSON.stringify(mergedUser)).catch(() => {});
+    }
+    set({ user: mergedUser });
+    if (mergedUser) {
       import('../utils/pushNotifications')
         .then(m => m.syncPushTokenWithBackend())
         .catch(e => console.warn('Push sync error:', e?.message));
     }
   },
 
-  syncUserSnapshot: (user) => {
+  syncUserSnapshot: (user, options = {}) => {
     if (!user) return;
-    AsyncStorage.setItem('nestcu_cached_user', JSON.stringify(user)).catch(() => {});
-    set({ user });
+    const mergedUser = mergeUserPreservingAvatar(get().user, user, options);
+    if (mergedUser) {
+      AsyncStorage.setItem('nestcu_cached_user', JSON.stringify(mergedUser)).catch(() => {});
+      set({ user: mergedUser });
+    }
+  },
+
+  fetchMe: async () => {
+    try {
+      const { default: api } = await import('../utils/api');
+      const res = await api.get('/users/me', {
+        headers: { 'X-Skip-Auth-Redirect': 'true' },
+      });
+      const fetchedUser = res.data?.user;
+      if (fetchedUser) {
+        const merged = get().updateUser(fetchedUser, { allowClearAvatar: false });
+        return {
+          user: merged,
+          stats: res.data?.stats || null,
+          reviewCount: res.data?.reviewCount || 0,
+        };
+      }
+      return res.data || null;
+    } catch (err) {
+      console.warn('fetchMe sync skipped:', err?.message || err);
+      return null;
+    }
   },
 
   clearAuth: async () => {

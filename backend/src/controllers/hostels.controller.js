@@ -26,39 +26,52 @@ const calculateDistanceFromCUI = (lat, lng) => {
   return parseFloat((R * c).toFixed(1));
 };
 
-// GET /api/hostels - public listing (ONLY approved and active listings)
+// GET /api/hostels - returns approved hostels plus the logged-in owner's own pending/re_review listings
 exports.getHostels = async (req, res, next) => {
   try {
     const { genderPolicy, priceMin, priceMax, amenities, search } = req.query;
-    
-    // Critical: Only approved listings are shown to the public
-    const filter = { status: 'approved' };
+
+    const statusClause = req.user?._id
+      ? {
+          $or: [
+            { status: 'approved' },
+            { status: { $in: ['pending', 're_review'] }, owner: req.user._id },
+          ],
+        }
+      : { status: 'approved' };
+
+    const andClauses = [{ isDeleted: { $ne: true } }, statusClause];
 
     if (genderPolicy && genderPolicy.toLowerCase() !== 'all') {
-      filter.genderPolicy = genderPolicy.toLowerCase();
+      andClauses.push({ genderPolicy: genderPolicy.toLowerCase() });
     }
 
     if (priceMin || priceMax) {
-      filter.pricePerMonth = {};
-      if (priceMin) filter.pricePerMonth.$gte = parseInt(priceMin, 10);
-      if (priceMax) filter.pricePerMonth.$lte = parseInt(priceMax, 10);
+      const priceRange = {};
+      if (priceMin) priceRange.$gte = parseInt(priceMin, 10);
+      if (priceMax) priceRange.$lte = parseInt(priceMax, 10);
+      andClauses.push({ pricePerMonth: priceRange });
     }
 
     if (amenities) {
       const list = amenities.split(',').map(a => a.trim()).filter(Boolean);
       if (list.length > 0) {
-        filter.amenities = { $all: list };
+        andClauses.push({ amenities: { $all: list } });
       }
     }
 
     if (search && search.trim()) {
       const searchRegex = new RegExp(search.trim(), 'i');
-      filter.$or = [
-        { name: searchRegex },
-        { address: searchRegex },
-        { description: searchRegex }
-      ];
+      andClauses.push({
+        $or: [
+          { name: searchRegex },
+          { address: searchRegex },
+          { description: searchRegex }
+        ]
+      });
     }
+
+    const filter = andClauses.length === 1 ? andClauses[0] : { $and: andClauses };
 
     const hostels = await Hostel.find(filter)
       .populate('owner', 'name email avatarUrl phone communityRating')

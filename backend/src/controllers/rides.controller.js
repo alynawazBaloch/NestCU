@@ -21,12 +21,12 @@ const createNotification = async ({ userId, type, title, body, refId }) => {
   });
 };
 
-// Auto-expire past rides (non-blocking). Only expire dates strictly prior to yesterday to avoid timezone boundary issues.
+// Auto-expire past rides (non-blocking). Only expire dates strictly prior to yesterday UTC to avoid PKT/UTC boundary issues.
 const autoExpirePastRides = async () => {
   try {
     const yesterday = new Date();
-    yesterday.setDate(yesterday.getDate() - 1);
-    yesterday.setHours(0, 0, 0, 0);
+    yesterday.setUTCHours(0, 0, 0, 0);
+    yesterday.setUTCDate(yesterday.getUTCDate() - 1);
 
     await Ride.updateMany(
       { status: 'active', date: { $lt: yesterday } },
@@ -44,20 +44,21 @@ exports.getRides = async (req, res, next) => {
     const { date, from, to, minSeats, exclude, sameGenderOnly } = req.query;
     const filter = { status: 'active', isActive: true, isDeleted: false };
 
-    // Debug: Check raw count of all active non-deleted rides in database
-    const rawActiveCount = await Ride.countDocuments({ status: 'active', isActive: true, isDeleted: false });
-
     if (date) {
       const queryDate = new Date(date);
-      const startOfDay = new Date(queryDate);
-      startOfDay.setHours(0, 0, 0, 0);
-      const endOfDay = new Date(queryDate);
-      endOfDay.setHours(23, 59, 59, 999);
-      filter.date = { $gte: startOfDay, $lte: endOfDay };
+      if (!isNaN(queryDate.getTime())) {
+        const startOfDay = new Date(queryDate);
+        startOfDay.setUTCHours(0, 0, 0, 0);
+        startOfDay.setUTCHours(startOfDay.getUTCHours() - 6);
+        const endOfDay = new Date(queryDate);
+        endOfDay.setUTCHours(23, 59, 59, 999);
+        endOfDay.setUTCHours(endOfDay.getUTCHours() + 6);
+        filter.date = { $gte: startOfDay, $lte: endOfDay };
+      }
     } else {
       const yesterday = new Date();
-      yesterday.setDate(yesterday.getDate() - 1);
-      yesterday.setHours(0, 0, 0, 0);
+      yesterday.setUTCHours(0, 0, 0, 0);
+      yesterday.setUTCDate(yesterday.getUTCDate() - 1);
       filter.date = { $gte: yesterday };
     }
 
@@ -93,23 +94,11 @@ exports.getRides = async (req, res, next) => {
       filter.driver = { $ne: req.user._id };
     }
 
-    console.log(`\n🔍 [DEBUG GET /api/rides]`);
-    console.log(`   User Requesting   : ${req.user ? `${req.user.name} (${req.user._id})` : 'Anonymous'}`);
-    console.log(`   Query Params      :`, req.query);
-    console.log(`   Raw Active Rides  : ${rawActiveCount}`);
-    console.log(`   Constructed Filter:`, JSON.stringify(filter, null, 2));
-
     let rides = await Ride.find(filter)
       .populate('driver', 'name email avatarUrl phone department yearOfStudy communityRating noShowCount gender')
       .populate('passengers.user', 'name avatarUrl gender')
-      .sort({ date: 1 })
-      .limit(30);
-
-    console.log(`   Matched Rides Count: ${rides.length}`);
-    if (rides.length > 0) {
-      console.log(`   Matched Rides Info :`, rides.map(r => ({ id: r._id, driver: r.driver?._id, date: r.date, from: r.from?.address || r.from, to: r.to?.address || r.to, seatsAvailable: r.seatsAvailable })));
-    }
-    console.log(`==================================================\n`);
+      .sort({ date: 1, createdAt: -1 })
+      .limit(50);
 
     // Client/query gender filter: If user requests same gender only, filter appropriately
     if (sameGenderOnly === 'true' && req.user) {
@@ -190,10 +179,15 @@ exports.createRide = async (req, res, next) => {
     }
 
     const rideDate = new Date(date);
-    const startOfToday = new Date();
-    startOfToday.setHours(0, 0, 0, 0);
+    if (isNaN(rideDate.getTime())) {
+      return res.status(400).json({ error: 'Invalid ride date' });
+    }
+    const startOfTodayUtc = new Date();
+    startOfTodayUtc.setUTCHours(0, 0, 0, 0);
+    // Allow 6h timezone buffer so local PKT/negative-offset dates around midnight are never rejected
+    startOfTodayUtc.setUTCHours(startOfTodayUtc.getUTCHours() - 6);
     
-    if (rideDate < startOfToday) {
+    if (rideDate < startOfTodayUtc) {
       return res.status(400).json({ error: 'Ride date cannot be in the past' });
     }
 

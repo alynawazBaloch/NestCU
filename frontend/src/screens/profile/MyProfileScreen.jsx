@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   View,
   Text,
@@ -10,7 +10,7 @@ import {
   Platform
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useIsFocused } from '@react-navigation/native';
+import { useFocusEffect, useIsFocused } from '@react-navigation/native';
 import { Feather } from '@expo/vector-icons';
 import { Image as ExpoImage } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -44,7 +44,7 @@ const PROFILE_TABS = [
 
 export default function MyProfileScreen({ navigation }) {
   const isFocused = useIsFocused();
-  const { user: authUser, syncUserSnapshot, isDark } = useAuthStore();
+  const { user: authUser, syncUserSnapshot, fetchMe, isDark } = useAuthStore();
   const { handleTabBarScroll } = useTabBarScroll();
   const theme = getTheme(isDark);
   const activeColors = theme.colors;
@@ -67,25 +67,23 @@ export default function MyProfileScreen({ navigation }) {
 
   useEffect(() => {
     setAvatarError(false);
-  }, [profile?.avatarUrl]);
+  }, [profile?.avatarUrl, authUser?.avatarUrl]);
 
-  useEffect(() => {
-    if (isFocused) {
-      setFocusKey(prev => prev + 1);
-      fetchProfileData();
-    }
-  }, [isFocused]);
-
-  const fetchProfileData = async () => {
+  const fetchProfileData = useCallback(async () => {
     try {
-      const profileRes = await api.get('/profile/me');
-      const userData = profileRes.data.user;
-      setProfile(userData);
-      setStats(profileRes.data.stats);
-      setReviewCount(profileRes.data.reviewCount || 0);
+      const meData = await fetchMe();
+      const profileRes = meData?.user ? { data: meData } : await api.get('/profile/me');
+      const userData = profileRes.data?.user;
       if (userData) {
+        setProfile((prev) => ({
+          ...(prev || {}),
+          ...userData,
+          avatarUrl: userData.avatarUrl ?? prev?.avatarUrl ?? authUser?.avatarUrl ?? '',
+        }));
         syncUserSnapshot(userData);
       }
+      setStats(profileRes.data?.stats || null);
+      setReviewCount(profileRes.data?.reviewCount || 0);
 
       const [activityRes, listingsRes] = await Promise.all([
         api.get('/profile/activity').catch(() => ({ data: { activity: [] } })),
@@ -126,7 +124,14 @@ export default function MyProfileScreen({ navigation }) {
       setLoading(false);
       setRefreshing(false);
     }
-  };
+  }, [authUser, fetchMe, syncUserSnapshot]);
+
+  useFocusEffect(
+    useCallback(() => {
+      setFocusKey(prev => prev + 1);
+      fetchProfileData();
+    }, [fetchProfileData])
+  );
 
   const onRefresh = () => {
     setRefreshing(true);
@@ -141,7 +146,7 @@ export default function MyProfileScreen({ navigation }) {
     }
   };
 
-  const resolvedAvatarUrl = resolveMediaUrl(profile?.avatarUrl);
+  const resolvedAvatarUrl = resolveMediaUrl(profile?.avatarUrl || authUser?.avatarUrl);
   const hasValidAvatar = Boolean(resolvedAvatarUrl && !avatarError);
 
   // Profile Completeness Checklist
@@ -638,7 +643,14 @@ export default function MyProfileScreen({ navigation }) {
               </View>
               <CountUpNumber
                 key={`posts-${focusKey}`}
-                targetValue={stats.posts || 0}
+                targetValue={
+                  stats.posts ??
+                  ((stats.books || 0) +
+                    (stats.tech || 0) +
+                    (stats.hostels || 0) +
+                    (stats.ridesCreated || stats.rides || 0) +
+                    (stats.academic || 0))
+                }
                 style={[styles.statNumber, { color: activeColors.text }]}
               />
               <Text style={[styles.statLabel, { color: activeColors.textSecondary }]}>Posts</Text>
