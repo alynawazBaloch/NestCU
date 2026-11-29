@@ -11,8 +11,10 @@ import {
   Dimensions,
   Platform
 } from 'react-native';
-import MapView, { Marker, PROVIDER_DEFAULT } from './AppMapView';
+import MapView from './AppMapView';
+import MapErrorBoundary from './MapErrorBoundary';
 import * as Location from 'expo-location';
+import { getSafeCurrentPosition, CAMPUS_DEFAULT_COORDS } from '../../utils/locationHelper';
 import { Feather } from '@expo/vector-icons';
 import { colors, typography, spacing, radii } from '../../theme';
 import GlassCard from '../glass/GlassCard';
@@ -46,15 +48,15 @@ export default function LocationPicker({
   
   // Selected location state
   const [selectedLoc, setSelectedLoc] = useState({
-    address: initialLocation?.address || initialLocation || 'COMSATS Attock Main Gate',
-    lat: initialLocation?.lat || 33.7660,
-    lng: initialLocation?.lng || 72.3600
+    address: initialLocation?.address || (typeof initialLocation === 'string' ? initialLocation : CAMPUS_DEFAULT_COORDS.address),
+    lat: initialLocation?.lat ?? CAMPUS_DEFAULT_COORDS.lat,
+    lng: initialLocation?.lng ?? CAMPUS_DEFAULT_COORDS.lng
   });
 
   // Map region state (default campus center)
   const [region, setRegion] = useState({
-    latitude: initialLocation?.lat || 33.7660,
-    longitude: initialLocation?.lng || 72.3600,
+    latitude: initialLocation?.lat ?? CAMPUS_DEFAULT_COORDS.latitude,
+    longitude: initialLocation?.lng ?? CAMPUS_DEFAULT_COORDS.longitude,
     latitudeDelta: 0.012,
     longitudeDelta: 0.012,
   });
@@ -62,33 +64,36 @@ export default function LocationPicker({
   const mapRef = useRef(null);
   const debounceTimer = useRef(null);
 
-  // Request permissions & initialize user position
+  // Request permissions & initialize user position safely
   useEffect(() => {
     if (visible) {
+      let active = true;
       (async () => {
-        try {
-          const { status } = await Location.requestForegroundPermissionsAsync();
-          if (status === 'granted') {
-            setPermissionDenied(false);
-            const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
-            if (!initialLocation?.lat) {
-              const newReg = {
-                latitude: loc.coords.latitude,
-                longitude: loc.coords.longitude,
-                latitudeDelta: 0.012,
-                longitudeDelta: 0.012
-              };
-              setRegion(newReg);
-              reverseGeocode(loc.coords.latitude, loc.coords.longitude);
-            }
+        const res = await getSafeCurrentPosition({ accuracy: Location.Accuracy.Balanced, timeoutMs: 8000 });
+        if (!active) return;
+        setPermissionDenied(!res.granted);
+        if (!initialLocation?.lat) {
+          const newReg = {
+            latitude: res.coords.latitude,
+            longitude: res.coords.longitude,
+            latitudeDelta: 0.012,
+            longitudeDelta: 0.012,
+          };
+          setRegion(newReg);
+          if (!res.isFallback) {
+            reverseGeocode(res.coords.latitude, res.coords.longitude);
           } else {
-            setPermissionDenied(true);
+            setSelectedLoc({
+              address: CAMPUS_DEFAULT_COORDS.address,
+              lat: res.coords.latitude,
+              lng: res.coords.longitude,
+            });
           }
-        } catch (e) {
-          setPermissionDenied(true);
-          console.log('Location permission / position error:', e.message);
         }
       })();
+      return () => {
+        active = false;
+      };
     }
   }, [visible]);
 
@@ -275,13 +280,23 @@ export default function LocationPicker({
 
         {mode === 'map' ? (
           <View style={styles.mapWrapper}>
-            <MapView
-              ref={mapRef}
-              style={styles.map}
-              provider={PROVIDER_DEFAULT}
-              initialRegion={region}
-              onRegionChangeComplete={handleRegionChangeComplete}
-            />
+            <MapErrorBoundary
+              fallbackTitle="Interactive Map Unavailable"
+              fallbackCoords={region}
+              fallbackAddress={selectedLoc.address}
+              onSelectFallbackLocation={(loc) => {
+                setSelectedLoc(loc);
+                onSelectLocation(loc);
+                onClose();
+              }}
+            >
+              <MapView
+                ref={mapRef}
+                style={styles.map}
+                initialRegion={region}
+                onRegionChangeComplete={handleRegionChangeComplete}
+              />
+            </MapErrorBoundary>
 
             {permissionDenied && (
               <View style={{

@@ -39,7 +39,8 @@ const CANONICAL_AMENITIES = [
 ];
 
 export default function HostelDetailScreen({ route, navigation }) {
-  const { id } = route.params;
+  const params = route?.params || {};
+  const id = params.id;
   const toastRef = useRef(null);
   const visitSheetRef = useRef(null);
 
@@ -71,14 +72,18 @@ export default function HostelDetailScreen({ route, navigation }) {
   const [showRoommateModal, setShowRoommateModal] = useState(false);
 
   const fetchHostelDetail = async () => {
+    if (!id) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const response = await api.get(`/hostels/${id}`);
-      const data = response.data;
-      setHostel(data.hostel);
-      setReviews(data.reviews || []);
+      const data = response.data || {};
+      setHostel(data.hostel || null);
+      setReviews(Array.isArray(data.reviews) ? data.reviews : []);
       setIsSaved(Boolean(data.isSaved));
-      setPriceComparison(data.priceComparison);
+      setPriceComparison(data.priceComparison || null);
       setRoommateSeekersCount(data.roommateSeekersCount || 0);
     } catch (e) {
       console.error(e);

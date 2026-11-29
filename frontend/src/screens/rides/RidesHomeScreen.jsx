@@ -22,6 +22,8 @@ import SkeletonShimmer from '../../components/animated/SkeletonShimmer';
 import AnimatedButton from '../../components/animated/AnimatedButton';
 import Toast from '../../components/animated/Toast';
 import MapView, { Marker, Polyline, PROVIDER_DEFAULT } from '../../components/maps/AppMapView';
+import MapErrorBoundary from '../../components/maps/MapErrorBoundary';
+import { CAMPUS_DEFAULT_COORDS } from '../../utils/locationHelper';
 import GlassCard from '../../components/glass/GlassCard';
 import LocationPicker from '../../components/maps/LocationPicker';
 import SeatSegmentedIndicator from '../../components/rides/SeatSegmentedIndicator';
@@ -66,7 +68,10 @@ export default function RidesHomeScreen({ navigation }) {
       try {
         const stored = await AsyncStorage.getItem(FREQUENT_ROUTES_STORAGE_KEY);
         if (stored) {
-          setFrequentRoutes(JSON.parse(stored));
+          const parsed = JSON.parse(stored);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            setFrequentRoutes(parsed);
+          }
         }
       } catch (e) {
         // Fallback to defaults
@@ -96,7 +101,9 @@ export default function RidesHomeScreen({ navigation }) {
     try {
       const url = `/rides?from=${encodeURIComponent(fromQuery)}&to=${encodeURIComponent(toQuery)}&minSeats=${minSeats}&exclude=me&sameGenderOnly=${sameGenderFilter}`;
       const response = await api.get(url);
-      setRides(response.data.rides || []);
+      const data = response.data;
+      const list = Array.isArray(data) ? data : (Array.isArray(data?.rides) ? data.rides : []);
+      setRides(list);
     } catch (e) {
       console.error(e);
       toastRef.current?.show('Failed to fetch rides', 'error');
@@ -325,63 +332,65 @@ export default function RidesHomeScreen({ navigation }) {
             </View>
           ) : viewMode === 'map' ? (
             <View style={styles.mapContainer}>
-              <MapView
-                style={StyleSheet.absoluteFillObject}
-                provider={PROVIDER_DEFAULT}
-                initialRegion={{
-                  latitude: 33.7660,
-                  longitude: 72.3600,
-                  latitudeDelta: 0.04,
-                  longitudeDelta: 0.04,
-                }}
-              >
-                {rides.map((item, idx) => {
-                  const lat = (typeof item.from === 'object' && item.from?.lat) ? item.from.lat : 33.7660 + (idx * 0.003);
-                  const lng = (typeof item.from === 'object' && item.from?.lng) ? item.from.lng : 72.3600 + (idx * 0.003);
+              <MapErrorBoundary fallbackTitle="Rides Map Unavailable" fallbackCoords={CAMPUS_DEFAULT_COORDS}>
+                <MapView
+                  style={StyleSheet.absoluteFillObject}
+                  provider={PROVIDER_DEFAULT}
+                  initialRegion={{
+                    latitude: CAMPUS_DEFAULT_COORDS.latitude,
+                    longitude: CAMPUS_DEFAULT_COORDS.longitude,
+                    latitudeDelta: 0.04,
+                    longitudeDelta: 0.04,
+                  }}
+                >
+                  {rides.map((item, idx) => {
+                    const lat = (typeof item.from === 'object' && item.from?.lat) ? item.from.lat : CAMPUS_DEFAULT_COORDS.latitude + (idx * 0.003);
+                    const lng = (typeof item.from === 'object' && item.from?.lng) ? item.from.lng : CAMPUS_DEFAULT_COORDS.longitude + (idx * 0.003);
 
-                  return (
-                    <Marker
-                      key={item._id}
-                      coordinate={{ latitude: lat, longitude: lng }}
-                      onPress={() => setSelectedRidePreview(item)}
-                    >
-                      <View style={[
-                        styles.markerBubble,
-                        selectedRidePreview?._id === item._id && { backgroundColor: colors.accent, transform: [{ scale: 1.12 }] }
-                      ]}>
-                        <Feather name="navigation" size={16} color="#FFF" />
-                      </View>
-                    </Marker>
-                  );
-                })}
-
-                {selectedRidePreview && (() => {
-                  const fromLat = (typeof selectedRidePreview.from === 'object' && selectedRidePreview.from?.lat) ? selectedRidePreview.from.lat : 33.7660;
-                  const fromLng = (typeof selectedRidePreview.from === 'object' && selectedRidePreview.from?.lng) ? selectedRidePreview.from.lng : 72.3600;
-                  const toLat = (typeof selectedRidePreview.to === 'object' && selectedRidePreview.to?.lat) ? selectedRidePreview.to.lat : 33.7680;
-                  const toLng = (typeof selectedRidePreview.to === 'object' && selectedRidePreview.to?.lng) ? selectedRidePreview.to.lng : 72.3650;
-                  return (
-                    <>
-                      <Polyline
-                        coordinates={[
-                          { latitude: fromLat, longitude: fromLng },
-                          { latitude: toLat, longitude: toLng },
-                        ]}
-                        strokeColor={colors.primary}
-                        strokeWidth={4}
-                      />
+                    return (
                       <Marker
-                        coordinate={{ latitude: toLat, longitude: toLng }}
-                        title="Destination"
+                        key={item._id || idx}
+                        coordinate={{ latitude: lat, longitude: lng }}
+                        onPress={() => setSelectedRidePreview(item)}
                       >
-                        <View style={[styles.markerBubble, { backgroundColor: colors.accent }]}>
-                          <Feather name="flag" size={14} color="#FFF" />
+                        <View style={[
+                          styles.markerBubble,
+                          selectedRidePreview?._id === item._id && { backgroundColor: colors.accent, transform: [{ scale: 1.12 }] }
+                        ]}>
+                          <Feather name="navigation" size={16} color="#FFF" />
                         </View>
                       </Marker>
-                    </>
-                  );
-                })()}
-              </MapView>
+                    );
+                  })}
+
+                  {selectedRidePreview && (() => {
+                    const fromLat = (typeof selectedRidePreview.from === 'object' && selectedRidePreview.from?.lat) ? selectedRidePreview.from.lat : CAMPUS_DEFAULT_COORDS.latitude;
+                    const fromLng = (typeof selectedRidePreview.from === 'object' && selectedRidePreview.from?.lng) ? selectedRidePreview.from.lng : CAMPUS_DEFAULT_COORDS.longitude;
+                    const toLat = (typeof selectedRidePreview.to === 'object' && selectedRidePreview.to?.lat) ? selectedRidePreview.to.lat : 33.7680;
+                    const toLng = (typeof selectedRidePreview.to === 'object' && selectedRidePreview.to?.lng) ? selectedRidePreview.to.lng : 72.3650;
+                    return (
+                      <>
+                        <Polyline
+                          coordinates={[
+                            { latitude: fromLat, longitude: fromLng },
+                            { latitude: toLat, longitude: toLng },
+                          ]}
+                          strokeColor={colors.primary}
+                          strokeWidth={4}
+                        />
+                        <Marker
+                          coordinate={{ latitude: toLat, longitude: toLng }}
+                          title="Destination"
+                        >
+                          <View style={[styles.markerBubble, { backgroundColor: colors.accent }]}>
+                            <Feather name="flag" size={14} color="#FFF" />
+                          </View>
+                        </Marker>
+                      </>
+                    );
+                  })()}
+                </MapView>
+              </MapErrorBoundary>
 
               {/* Map Status Badge */}
               <View style={styles.mapStatusBadge} pointerEvents="none">

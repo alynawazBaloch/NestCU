@@ -13,7 +13,9 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import Animated, { FadeInRight, FadeInDown, useSharedValue, useAnimatedStyle, withTiming, Easing } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';
 import MapView, { Marker, Polyline, PROVIDER_DEFAULT } from '../../components/maps/AppMapView';
+import MapErrorBoundary from '../../components/maps/MapErrorBoundary';
 import * as Location from 'expo-location';
+import { startSafeLocationWatch } from '../../utils/locationHelper';
 import { colors, typography, spacing, radii, shadows } from '../../theme';
 import api from '../../utils/api';
 import { useAuthStore } from '../../store/authStore';
@@ -63,7 +65,8 @@ const calculateDistanceAndEta = (driverLat, driverLng, destLat, destLng) => {
 };
 
 export default function RideDetailScreen({ route, navigation }) {
-  const { id } = route.params;
+  const params = route?.params || {};
+  const id = params.id;
   const { user: currentUser } = useAuthStore();
   const socketContext = useSocket();
   const toastRef = useRef(null);
@@ -86,10 +89,18 @@ export default function RideDetailScreen({ route, navigation }) {
   const carRotation = useSharedValue(0);
 
   const fetchRideDetail = async () => {
+    if (!id) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const response = await api.get(`/rides/${id}`);
-      const rideData = response.data.ride || response.data;
+      const rideData = response.data?.ride || response.data;
+      if (!rideData) {
+        setRide(null);
+        return;
+      }
       setRide(rideData);
       const currentUserId = (currentUser?._id || currentUser?.id)?.toString();
       const driverId = (rideData.driver?._id || rideData.driver)?.toString();
@@ -108,6 +119,7 @@ export default function RideDetailScreen({ route, navigation }) {
   };
 
   const fetchLiveEta = async () => {
+    if (!id) return;
     try {
       const res = await api.get(`/rides/${id}/eta`);
       if (res.data) {
@@ -238,50 +250,50 @@ export default function RideDetailScreen({ route, navigation }) {
 
   // Driver GPS live location emitter when in_progress (10-15s interval)
   useEffect(() => {
+    let isMounted = true;
     if (isDriver && ride?.status === 'in_progress') {
       (async () => {
-        try {
-          const { status } = await Location.requestForegroundPermissionsAsync();
-          if (status === 'granted') {
-            locationWatcherRef.current = await Location.watchPositionAsync(
-              {
-                accuracy: Location.Accuracy.High,
-                timeInterval: 12000,
-                distanceInterval: 10
-              },
-              (position) => {
-                const coords = {
-                  latitude: position.coords.latitude,
-                  longitude: position.coords.longitude,
-                  heading: position.coords.heading || 0,
-                  speed: position.coords.speed || 0
-                };
-                setDriverLiveLocation(coords);
-                socketContext?.emit('ride:location', { rideId: id, coords });
+        const watcher = await startSafeLocationWatch(
+          {
+            accuracy: Location.Accuracy.High,
+            timeInterval: 12000,
+            distanceInterval: 10,
+          },
+          (position) => {
+            if (!isMounted) return;
+            const coords = {
+              latitude: position.coords.latitude,
+              longitude: position.coords.longitude,
+              heading: position.coords.heading || 0,
+              speed: position.coords.speed || 0,
+            };
+            setDriverLiveLocation(coords);
+            socketContext?.emit('ride:location', { rideId: id, coords });
 
-                const destLat = (typeof ride?.to === 'object' && ride?.to?.lat) ? ride.to.lat : 33.7680;
-                const destLng = (typeof ride?.to === 'object' && ride?.to?.lng) ? ride.to.lng : 72.3650;
-                const computed = calculateDistanceAndEta(coords.latitude, coords.longitude, destLat, destLng);
-                if (computed) setEtaInfo(computed);
-              }
-            );
-          } else {
+            const destLat = (typeof ride?.to === 'object' && ride?.to?.lat) ? ride.to.lat : 33.7680;
+            const destLng = (typeof ride?.to === 'object' && ride?.to?.lng) ? ride.to.lng : 72.3650;
+            const computed = calculateDistanceAndEta(coords.latitude, coords.longitude, destLat, destLng);
+            if (computed) setEtaInfo(computed);
+          },
+          () => {
             toastRef.current?.show('Location permission needed for live tracking', 'error');
           }
-        } catch (err) {
-          console.log('Driver location watching error:', err.message);
+        );
+        if (isMounted) {
+          locationWatcherRef.current = watcher;
+        } else {
+          watcher?.remove?.();
         }
       })();
-    } else {
-      if (locationWatcherRef.current) {
-        locationWatcherRef.current.remove();
-        locationWatcherRef.current = null;
-      }
+    } else if (locationWatcherRef.current) {
+      locationWatcherRef.current.remove?.();
+      locationWatcherRef.current = null;
     }
 
     return () => {
+      isMounted = false;
       if (locationWatcherRef.current) {
-        locationWatcherRef.current.remove();
+        locationWatcherRef.current.remove?.();
         locationWatcherRef.current = null;
       }
     };
@@ -611,65 +623,70 @@ export default function RideDetailScreen({ route, navigation }) {
 
         {/* Live Map with Animated Moving Car Marker and Route */}
         <View style={styles.detailMapCard}>
-          <MapView
-            ref={mapRef}
-            style={styles.detailMap}
-            provider={PROVIDER_DEFAULT}
-            initialRegion={{
-              latitude: driverLiveLocation ? driverLiveLocation.latitude : fromLat,
-              longitude: driverLiveLocation ? driverLiveLocation.longitude : fromLng,
-              latitudeDelta: 0.045,
-              longitudeDelta: 0.045,
-            }}
+          <MapErrorBoundary
+            fallbackTitle="Route Map Unavailable"
+            fallbackCoords={{ latitude: fromLat, longitude: fromLng }}
           >
-            {/* Origin Marker */}
-            <Marker
-              coordinate={{ latitude: fromLat, longitude: fromLng }}
-              title="Departure"
-              description={typeof ride.from === 'object' ? ride.from.address : String(ride.from)}
+            <MapView
+              ref={mapRef}
+              style={styles.detailMap}
+              provider={PROVIDER_DEFAULT}
+              initialRegion={{
+                latitude: driverLiveLocation ? driverLiveLocation.latitude : fromLat,
+                longitude: driverLiveLocation ? driverLiveLocation.longitude : fromLng,
+                latitudeDelta: 0.045,
+                longitudeDelta: 0.045,
+              }}
             >
-              <View style={[styles.markerBubble, { backgroundColor: colors.accent }]}>
-                <Feather name="map-pin" size={14} color="#FFF" />
-              </View>
-            </Marker>
-
-            {/* Destination Marker */}
-            <Marker
-              coordinate={{ latitude: toLat, longitude: toLng }}
-              title="Destination"
-              description={typeof ride.to === 'object' ? ride.to.address : String(ride.to)}
-            >
-              <View style={[styles.markerBubble, { backgroundColor: colors.primary }]}>
-                <Feather name="navigation" size={14} color="#FFF" />
-              </View>
-            </Marker>
-
-            {/* Live Moving Car Marker when in progress */}
-            {driverLiveLocation && (
+              {/* Origin Marker */}
               <Marker
-                coordinate={{
-                  latitude: driverLiveLocation.latitude,
-                  longitude: driverLiveLocation.longitude
-                }}
-                anchor={{ x: 0.5, y: 0.5 }}
-                title="Driver Position"
-                description={etaInfo ? `${etaInfo.formattedDistance} away · ETA ${etaInfo.formattedEta}` : 'Moving...'}
+                coordinate={{ latitude: fromLat, longitude: fromLng }}
+                title="Departure"
+                description={typeof ride.from === 'object' ? ride.from.address : String(ride.from)}
               >
-                <Animated.View style={[styles.movingCarPin, animatedCarStyle]}>
-                  <Feather name="navigation" size={16} color="#FFFFFF" />
-                </Animated.View>
+                <View style={[styles.markerBubble, { backgroundColor: colors.accent }]}>
+                  <Feather name="map-pin" size={14} color="#FFF" />
+                </View>
               </Marker>
-            )}
 
-            <Polyline
-              coordinates={[
-                driverLiveLocation ? { latitude: driverLiveLocation.latitude, longitude: driverLiveLocation.longitude } : { latitude: fromLat, longitude: fromLng },
-                { latitude: toLat, longitude: toLng }
-              ]}
-              strokeColor={colors.primary}
-              strokeWidth={4}
-            />
-          </MapView>
+              {/* Destination Marker */}
+              <Marker
+                coordinate={{ latitude: toLat, longitude: toLng }}
+                title="Destination"
+                description={typeof ride.to === 'object' ? ride.to.address : String(ride.to)}
+              >
+                <View style={[styles.markerBubble, { backgroundColor: colors.primary }]}>
+                  <Feather name="navigation" size={14} color="#FFF" />
+                </View>
+              </Marker>
+
+              {/* Live Moving Car Marker when in progress */}
+              {driverLiveLocation && (
+                <Marker
+                  coordinate={{
+                    latitude: driverLiveLocation.latitude,
+                    longitude: driverLiveLocation.longitude
+                  }}
+                  anchor={{ x: 0.5, y: 0.5 }}
+                  title="Driver Position"
+                  description={etaInfo ? `${etaInfo.formattedDistance} away · ETA ${etaInfo.formattedEta}` : 'Moving...'}
+                >
+                  <Animated.View style={[styles.movingCarPin, animatedCarStyle]}>
+                    <Feather name="navigation" size={16} color="#FFFFFF" />
+                  </Animated.View>
+                </Marker>
+              )}
+
+              <Polyline
+                coordinates={[
+                  driverLiveLocation ? { latitude: driverLiveLocation.latitude, longitude: driverLiveLocation.longitude } : { latitude: fromLat, longitude: fromLng },
+                  { latitude: toLat, longitude: toLng }
+                ]}
+                strokeColor={colors.primary}
+                strokeWidth={4}
+              />
+            </MapView>
+          </MapErrorBoundary>
         </View>
 
         {/* Live Distance & ETA Info Bar */}

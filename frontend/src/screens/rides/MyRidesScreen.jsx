@@ -32,10 +32,12 @@ export default function MyRidesScreen({ navigation }) {
     try {
       if (activeTab === 'Driver') {
         const response = await api.get('/rides/my/posted');
-        setPostedRides(response.data.rides || []);
+        const data = response.data;
+        setPostedRides(Array.isArray(data) ? data : (Array.isArray(data?.rides) ? data.rides : []));
       } else {
         const response = await api.get('/rides/my/requested');
-        setRequestedRides(response.data.requests || []);
+        const data = response.data;
+        setRequestedRides(Array.isArray(data) ? data : (Array.isArray(data?.requests) ? data.requests : []));
       }
     } catch (e) {
       console.error(e);

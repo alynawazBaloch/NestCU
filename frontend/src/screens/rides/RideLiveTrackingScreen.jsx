@@ -29,7 +29,9 @@ import Animated, {
 } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';
 import MapView, { Marker, Polyline, PROVIDER_DEFAULT } from '../../components/maps/AppMapView';
+import MapErrorBoundary from '../../components/maps/MapErrorBoundary';
 import * as Location from 'expo-location';
+import { startSafeLocationWatch } from '../../utils/locationHelper';
 import * as Haptics from 'expo-haptics';
 import { colors, typography, spacing, radii, shadows } from '../../theme';
 import api from '../../utils/api';
@@ -87,7 +89,8 @@ const calculateDistanceAndEta = (driverLat, driverLng, destLat, destLng) => {
 };
 
 export default function RideLiveTrackingScreen({ route, navigation }) {
-  const { id } = route.params;
+  const params = route?.params || {};
+  const id = params.id;
   const insets = useSafeAreaInsets();
   const { user: currentUser } = useAuthStore();
   const socketContext = useSocket();
@@ -204,9 +207,14 @@ export default function RideLiveTrackingScreen({ route, navigation }) {
   };
 
   const fetchRideDetail = async () => {
+    if (!id) {
+      setLoading(false);
+      return;
+    }
     try {
       const res = await api.get(`/rides/${id}`);
-      const rideData = res.data.ride || res.data;
+      const rideData = res.data?.ride || res.data;
+      if (!rideData) return;
       setRide(rideData);
 
       const currentUserId = (currentUser?._id || currentUser?.id)?.toString();
@@ -436,64 +444,64 @@ export default function RideLiveTrackingScreen({ route, navigation }) {
 
   // Driver GPS live location emitter when in_progress (10-12s interval)
   useEffect(() => {
+    let isMounted = true;
     if (isDriver && ride?.status === 'in_progress') {
       (async () => {
-        try {
-          const { status } = await Location.requestForegroundPermissionsAsync();
-          if (status === 'granted') {
-            locationWatcherRef.current = await Location.watchPositionAsync(
-              {
-                accuracy: Location.Accuracy.High,
-                timeInterval: 10000,
-                distanceInterval: 8,
-              },
-              (position) => {
-                const coords = {
-                  latitude: position.coords.latitude,
-                  longitude: position.coords.longitude,
-                  heading: position.coords.heading || 0,
-                  speed: position.coords.speed || 0,
-                };
-                setDriverLiveLocation(coords);
-                socketContext?.emit('ride:location', { rideId: id, coords });
+        const watcher = await startSafeLocationWatch(
+          {
+            accuracy: Location.Accuracy.High,
+            timeInterval: 10000,
+            distanceInterval: 8,
+          },
+          (position) => {
+            if (!isMounted) return;
+            const coords = {
+              latitude: position.coords.latitude,
+              longitude: position.coords.longitude,
+              heading: position.coords.heading || 0,
+              speed: position.coords.speed || 0,
+            };
+            setDriverLiveLocation(coords);
+            socketContext?.emit('ride:location', { rideId: id, coords });
 
-                const destLat =
-                  typeof ride?.to === 'object' && ride?.to?.lat
-                    ? ride.to.lat
-                    : 33.768;
-                const destLng =
-                  typeof ride?.to === 'object' && ride?.to?.lng
-                    ? ride.to.lng
-                    : 72.365;
-                const computed = calculateDistanceAndEta(
-                  coords.latitude,
-                  coords.longitude,
-                  destLat,
-                  destLng
-                );
-                if (computed) {
-                  setEtaInfo(computed);
-                  updateActiveRideEta(computed);
-                }
-              }
+            const destLat =
+              typeof ride?.to === 'object' && ride?.to?.lat
+                ? ride.to.lat
+                : 33.768;
+            const destLng =
+              typeof ride?.to === 'object' && ride?.to?.lng
+                ? ride.to.lng
+                : 72.365;
+            const computed = calculateDistanceAndEta(
+              coords.latitude,
+              coords.longitude,
+              destLat,
+              destLng
             );
-          } else {
+            if (computed) {
+              setEtaInfo(computed);
+              updateActiveRideEta(computed);
+            }
+          },
+          () => {
             toastRef.current?.show('Location permission needed for live tracking', 'error');
           }
-        } catch (err) {
-          console.log('Driver location tracking error:', err.message);
+        );
+        if (isMounted) {
+          locationWatcherRef.current = watcher;
+        } else {
+          watcher?.remove?.();
         }
       })();
-    } else {
-      if (locationWatcherRef.current) {
-        locationWatcherRef.current.remove();
-        locationWatcherRef.current = null;
-      }
+    } else if (locationWatcherRef.current) {
+      locationWatcherRef.current.remove?.();
+      locationWatcherRef.current = null;
     }
 
     return () => {
+      isMounted = false;
       if (locationWatcherRef.current) {
-        locationWatcherRef.current.remove();
+        locationWatcherRef.current.remove?.();
         locationWatcherRef.current = null;
       }
     };
@@ -623,66 +631,72 @@ export default function RideLiveTrackingScreen({ route, navigation }) {
       <StatusBar translucent backgroundColor="transparent" barStyle="light-content" />
 
       {/* Edge-to-Edge MapView */}
-      <MapView
-        ref={mapRef}
+      <MapErrorBoundary
+        fallbackTitle="Live Navigation Map Unavailable"
+        fallbackCoords={{ latitude: fromLat, longitude: fromLng }}
         style={StyleSheet.absoluteFillObject}
-        provider={PROVIDER_DEFAULT}
-        initialRegion={{
-          latitude: driverLiveLocation ? driverLiveLocation.latitude : fromLat,
-          longitude: driverLiveLocation ? driverLiveLocation.longitude : fromLng,
-          latitudeDelta: 0.035,
-          longitudeDelta: 0.035,
-        }}
-        onTouchStart={() => setIsAutoFollowing(false)}
-        onPanDrag={() => setIsAutoFollowing(false)}
       >
-        {/* Destination Pin */}
-        <Marker
-          coordinate={{ latitude: toLat, longitude: toLng }}
-          title="Destination"
-          description={typeof ride?.to === 'object' ? ride.to.address : String(ride?.to || '')}
+        <MapView
+          ref={mapRef}
+          style={StyleSheet.absoluteFillObject}
+          provider={PROVIDER_DEFAULT}
+          initialRegion={{
+            latitude: driverLiveLocation ? driverLiveLocation.latitude : fromLat,
+            longitude: driverLiveLocation ? driverLiveLocation.longitude : fromLng,
+            latitudeDelta: 0.035,
+            longitudeDelta: 0.035,
+          }}
+          onTouchStart={() => setIsAutoFollowing(false)}
+          onPanDrag={() => setIsAutoFollowing(false)}
         >
-          <View style={styles.destinationPin}>
-            <Feather name="flag" size={16} color="#FFFFFF" />
-          </View>
-        </Marker>
-
-        {/* Animated Live Moving Car Marker */}
-        {driverLiveLocation && (
+          {/* Destination Pin */}
           <Marker
-            coordinate={{
-              latitude: driverLiveLocation.latitude,
-              longitude: driverLiveLocation.longitude,
-            }}
-            anchor={{ x: 0.5, y: 0.5 }}
-            title="Driver"
-            description={
-              etaInfo
-                ? `${etaInfo.formattedDistance} · ETA ${etaInfo.formattedEta}`
-                : 'En route'
-            }
+            coordinate={{ latitude: toLat, longitude: toLng }}
+            title="Destination"
+            description={typeof ride?.to === 'object' ? ride.to.address : String(ride?.to || '')}
           >
-            <Animated.View style={[styles.movingCarPin, animatedCarStyle]}>
-              <Feather name="navigation" size={18} color="#FFFFFF" />
-            </Animated.View>
+            <View style={styles.destinationPin}>
+              <Feather name="flag" size={16} color="#FFFFFF" />
+            </View>
           </Marker>
-        )}
 
-        {/* Polyline Route */}
-        <Polyline
-          coordinates={[
-            driverLiveLocation
-              ? {
-                  latitude: driverLiveLocation.latitude,
-                  longitude: driverLiveLocation.longitude,
-                }
-              : { latitude: fromLat, longitude: fromLng },
-            { latitude: toLat, longitude: toLng },
-          ]}
-          strokeColor={colors.primary}
-          strokeWidth={5}
-        />
-      </MapView>
+          {/* Animated Live Moving Car Marker */}
+          {driverLiveLocation && (
+            <Marker
+              coordinate={{
+                latitude: driverLiveLocation.latitude,
+                longitude: driverLiveLocation.longitude,
+              }}
+              anchor={{ x: 0.5, y: 0.5 }}
+              title="Driver"
+              description={
+                etaInfo
+                  ? `${etaInfo.formattedDistance} · ETA ${etaInfo.formattedEta}`
+                  : 'En route'
+              }
+            >
+              <Animated.View style={[styles.movingCarPin, animatedCarStyle]}>
+                <Feather name="navigation" size={18} color="#FFFFFF" />
+              </Animated.View>
+            </Marker>
+          )}
+
+          {/* Polyline Route */}
+          <Polyline
+            coordinates={[
+              driverLiveLocation
+                ? {
+                    latitude: driverLiveLocation.latitude,
+                    longitude: driverLiveLocation.longitude,
+                  }
+                : { latitude: fromLat, longitude: fromLng },
+              { latitude: toLat, longitude: toLng },
+            ]}
+            strokeColor={colors.primary}
+            strokeWidth={5}
+          />
+        </MapView>
+      </MapErrorBoundary>
 
       {/* Floating Minimize/Back Glass Button (Top-Left) */}
       <View style={[styles.topControls, { top: insets.top + spacing.sm }]}>

@@ -17,7 +17,8 @@ import Toast from '../../components/animated/Toast';
 import GlassCard from '../../components/glass/GlassCard';
 
 export default function RateRidePartnerScreen({ route, navigation }) {
-  const { rideId, targetUserId } = route.params;
+  const params = route?.params || {};
+  const { rideId, targetUserId } = params;
   const toastRef = useRef(null);
   const [rating, setRating] = useState(0);
   const [comment, setComment] = useState('');
@@ -41,7 +42,7 @@ export default function RateRidePartnerScreen({ route, navigation }) {
   };
 
   const handleSubmit = async () => {
-    if (rating < 1) return;
+    if (!rideId || rating < 1) return;
     setLoading(true);
 
     try {

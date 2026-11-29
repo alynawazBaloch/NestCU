@@ -86,7 +86,10 @@ export default function PostRideScreen({ navigation }) {
       try {
         const stored = await AsyncStorage.getItem(FREQUENT_ROUTES_STORAGE_KEY);
         if (stored) {
-          setFrequentRoutes(JSON.parse(stored));
+          const parsed = JSON.parse(stored);
+          if (Array.isArray(parsed)) {
+            setFrequentRoutes(parsed);
+          }
         }
       } catch (e) {
         // Fallback

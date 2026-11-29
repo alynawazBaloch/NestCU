@@ -12,13 +12,13 @@ import {
   Platform
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import * as ImagePicker from 'expo-image-picker';
 import { Feather } from '@expo/vector-icons';
 import { Image as ExpoImage } from 'expo-image';
 import { colors, spacing, typography, radii, shadows, getTheme } from '../../theme';
 import api, { resolveMediaUrl } from '../../utils/api';
 import { useAuthStore } from '../../store/authStore';
 import { triggerHaptic } from '../../utils/haptics';
+import { pickImagesFromLibrarySafely, takePhotoWithCameraSafely } from '../../utils/mediaPickerHelper';
 
 const DEPARTMENTS = ['BCS', 'BSE', 'BEE', 'MBA', 'BBA', 'BSCS', 'other'];
 const YEARS = ['1st Year', '2nd Year', '3rd Year', '4th Year'];
@@ -227,57 +227,40 @@ export default function EditProfileScreen({ navigation }) {
   };
 
   const handlePickImage = async () => {
-    try {
-      const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (!permission.granted) {
-        Alert.alert('Permission Denied', 'Permission to access photo library is required.');
-        return;
-      }
-
-      const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ['images'],
-        allowsEditing: true,
-        aspect: [1, 1],
-        quality: 0.8
-      });
-
-      if (!result.canceled && result.assets && result.assets.length > 0) {
-        const asset = result.assets[0];
-        setPhotoUri(asset.uri);
-        setPhotoAsset(asset);
-        setPhotoChanged(true);
-        setUploadError(null);
-        setAvatarLoadError(false);
-      }
-    } catch (e) {
-      console.warn('Image picker error:', e);
+    const res = await pickImagesFromLibrarySafely({
+      allowsEditing: true,
+      aspect: [1, 1],
+    });
+    if (!res.granted && res.error) {
+      Alert.alert('Permission Denied', res.error);
+      return;
+    }
+    if (!res.canceled && res.assets.length > 0 && res.assets[0]?.uri) {
+      const asset = res.assets[0];
+      setPhotoUri(asset.uri);
+      setPhotoAsset(asset);
+      setPhotoChanged(true);
+      setUploadError(null);
+      setAvatarLoadError(false);
     }
   };
 
   const handleTakePhoto = async () => {
-    try {
-      const permission = await ImagePicker.requestCameraPermissionsAsync();
-      if (!permission.granted) {
-        showNotice('Permission Denied', 'Permission to access camera is required.');
-        return;
-      }
-
-      const result = await ImagePicker.launchCameraAsync({
-        allowsEditing: true,
-        aspect: [1, 1],
-        quality: 0.8
-      });
-
-      if (!result.canceled && result.assets && result.assets.length > 0) {
-        const asset = result.assets[0];
-        setPhotoUri(asset.uri);
-        setPhotoAsset(asset);
-        setPhotoChanged(true);
-        setUploadError(null);
-        setAvatarLoadError(false);
-      }
-    } catch (e) {
-      console.warn('Camera error:', e);
+    const res = await takePhotoWithCameraSafely({
+      allowsEditing: true,
+      aspect: [1, 1],
+    });
+    if (!res.granted && res.error) {
+      showNotice('Permission Denied', res.error);
+      return;
+    }
+    if (!res.canceled && res.assets.length > 0 && res.assets[0]?.uri) {
+      const asset = res.assets[0];
+      setPhotoUri(asset.uri);
+      setPhotoAsset(asset);
+      setPhotoChanged(true);
+      setUploadError(null);
+      setAvatarLoadError(false);
     }
   };
 

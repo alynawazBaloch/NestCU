@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import MapView, { Marker, PROVIDER_DEFAULT } from '../../components/maps/AppMapView';
+import MapErrorBoundary from '../../components/maps/MapErrorBoundary';
 import Animated, { FadeInRight, FadeInUp, FadeOutDown } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';
 import { colors, typography, spacing, radii, shadows } from '../../theme';
@@ -68,7 +69,9 @@ export default function HostelListScreen({ navigation }) {
       if (priceMax) url += `&priceMax=${priceMax}`;
 
       const response = await api.get(url);
-      setHostels(response.data.hostels || []);
+      const data = response.data;
+      const list = Array.isArray(data) ? data : (Array.isArray(data?.hostels) ? data.hostels : []);
+      setHostels(list);
     } catch (e) {
       console.error(e);
       toastRef.current?.show('Failed to fetch hostels', 'error');
@@ -229,53 +232,55 @@ export default function HostelListScreen({ navigation }) {
       {/* Main Content Area: Map View or List View */}
       {viewMode === 'map' ? (
         <View style={styles.mapContainer}>
-          <MapView
-            ref={mapRef}
-            provider={PROVIDER_DEFAULT}
-            style={styles.map}
-            initialRegion={{
-              latitude: CUI_COORDS.latitude,
-              longitude: CUI_COORDS.longitude,
-              latitudeDelta: 0.04,
-              longitudeDelta: 0.04
-            }}
-            onPress={() => setSelectedHostelPin(null)}
-          >
-            {/* Campus Landmark Marker */}
-            <Marker coordinate={CUI_COORDS} title="COMSATS University Wah Campus">
-              <View style={styles.campusMarker}>
-                <Feather name="award" size={16} color="#FFFFFF" />
-              </View>
-            </Marker>
+          <MapErrorBoundary fallbackTitle="Hostels Map Unavailable" fallbackCoords={CUI_COORDS}>
+            <MapView
+              ref={mapRef}
+              provider={PROVIDER_DEFAULT}
+              style={styles.map}
+              initialRegion={{
+                latitude: CUI_COORDS.latitude,
+                longitude: CUI_COORDS.longitude,
+                latitudeDelta: 0.04,
+                longitudeDelta: 0.04
+              }}
+              onPress={() => setSelectedHostelPin(null)}
+            >
+              {/* Campus Landmark Marker */}
+              <Marker coordinate={CUI_COORDS} title="COMSATS University Attock Campus">
+                <View style={styles.campusMarker}>
+                  <Feather name="award" size={16} color="#FFFFFF" />
+                </View>
+              </Marker>
 
-            {/* Hostel Markers */}
-            {hostels.map((item) => {
-              const coords = item.coordinates && item.coordinates.lat && item.coordinates.lng
-                ? { latitude: item.coordinates.lat, longitude: item.coordinates.lng }
-                : null;
-              if (!coords) return null;
+              {/* Hostel Markers */}
+              {hostels.map((item) => {
+                const coords = item.coordinates && item.coordinates.lat && item.coordinates.lng
+                  ? { latitude: item.coordinates.lat, longitude: item.coordinates.lng }
+                  : null;
+                if (!coords) return null;
 
-              const pinColor = getGenderColor(item.genderPolicy);
-              const isSelected = selectedHostelPin?._id === item._id;
+                const pinColor = getGenderColor(item.genderPolicy);
+                const isSelected = selectedHostelPin?._id === item._id;
 
-              return (
-                <Marker
-                  key={item._id}
-                  coordinate={coords}
-                  onPress={() => handlePinPress(item)}
-                >
-                  <View style={[
-                    styles.hostelPin, 
-                    { backgroundColor: pinColor },
-                    isSelected && styles.hostelPinSelected
-                  ]}>
-                    <Feather name="home" size={13} color="#FFFFFF" />
-                    <Text style={styles.hostelPinPrice}>PKR {Math.round(item.pricePerMonth / 1000)}k</Text>
-                  </View>
-                </Marker>
-              );
-            })}
-          </MapView>
+                return (
+                  <Marker
+                    key={item._id}
+                    coordinate={coords}
+                    onPress={() => handlePinPress(item)}
+                  >
+                    <View style={[
+                      styles.hostelPin, 
+                      { backgroundColor: pinColor },
+                      isSelected && styles.hostelPinSelected
+                    ]}>
+                      <Feather name="home" size={13} color="#FFFFFF" />
+                      <Text style={styles.hostelPinPrice}>PKR {Math.round((item.pricePerMonth || 0) / 1000)}k</Text>
+                    </View>
+                  </Marker>
+                );
+              })}
+            </MapView>
+          </MapErrorBoundary>
 
           {/* Map Legend */}
           <GlassCard style={styles.mapLegendCard}>

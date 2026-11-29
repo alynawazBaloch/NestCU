@@ -32,10 +32,12 @@ export default function MyHostelListingsScreen({ navigation }) {
     try {
       if (activeTab === 'listings') {
         const response = await api.get('/hostels/my/listings');
-        setListings(response.data.hostels || []);
+        const data = response.data;
+        setListings(Array.isArray(data) ? data : (Array.isArray(data?.hostels) ? data.hostels : []));
       } else {
         const response = await api.get('/hostels/saved');
-        setSavedHostels(response.data.savedHostels || []);
+        const data = response.data;
+        setSavedHostels(Array.isArray(data) ? data : (Array.isArray(data?.savedHostels) ? data.savedHostels : []));
       }
     } catch (e) {
       console.error(e);

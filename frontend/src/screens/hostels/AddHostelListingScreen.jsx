@@ -10,7 +10,6 @@ import {
   Image
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import * as ImagePicker from 'expo-image-picker';
 import Animated, { FadeInDown } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';
 import { colors, typography, spacing, radii, shadows } from '../../theme';
@@ -19,8 +18,10 @@ import AnimatedButton from '../../components/animated/AnimatedButton';
 import LocationPicker from '../../components/maps/LocationPicker';
 import Toast from '../../components/animated/Toast';
 import api from '../../utils/api';
+import { CAMPUS_DEFAULT_COORDS } from '../../utils/locationHelper';
+import { pickImagesFromLibrarySafely, takePhotoWithCameraSafely } from '../../utils/mediaPickerHelper';
 
-const CUI_COORDS = { lat: 33.7660, lng: 72.3600 };
+const CUI_COORDS = { lat: CAMPUS_DEFAULT_COORDS.lat, lng: CAMPUS_DEFAULT_COORDS.lng };
 
 const calculateDistKm = (lat, lng) => {
   if (!lat || !lng) return 1.0;
@@ -51,9 +52,11 @@ const ALL_AMENITIES = [
 
 export default function AddHostelListingScreen({ route, navigation }) {
   const toastRef = useRef(null);
-  const editHostel = route.params?.editHostel;
+  const params = route?.params || {};
+  const editHostel = params.editHostel || null;
 
   const [step, setStep] = useState(1); // 1: Info & Location, 2: Amenities & Photos, 3: Description & Submit
+  const [showLocationPicker, setShowLocationPicker] = useState(false);
 
   // Form states
   const [name, setName] = useState(editHostel?.name || '');
@@ -61,11 +64,11 @@ export default function AddHostelListingScreen({ route, navigation }) {
   const [distance, setDistance] = useState(editHostel?.distanceFromCUI ? String(editHostel.distanceFromCUI) : '1.2');
   const [price, setPrice] = useState(editHostel?.pricePerMonth ? String(editHostel.pricePerMonth) : '');
   const [genderPolicy, setGenderPolicy] = useState(editHostel?.genderPolicy ? editHostel.genderPolicy.charAt(0).toUpperCase() + editHostel.genderPolicy.slice(1) : 'Male');
-  const [amenities, setAmenities] = useState(editHostel?.amenities || ['WiFi', 'Mess / Food']);
+  const [amenities, setAmenities] = useState(Array.isArray(editHostel?.amenities) ? editHostel.amenities : ['WiFi', 'Mess / Food']);
   const [description, setDescription] = useState(editHostel?.description || '');
   const [contact, setContact] = useState(editHostel?.contactNumber || '');
-  const [coordinates, setCoordinates] = useState(editHostel?.coordinates || { lat: 33.7660, lng: 72.3600 });
-  const [photos, setPhotos] = useState(editHostel?.photos || []);
+  const [coordinates, setCoordinates] = useState(editHostel?.coordinates || { lat: CUI_COORDS.lat, lng: CUI_COORDS.lng });
+  const [photos, setPhotos] = useState(Array.isArray(editHostel?.photos) ? editHostel.photos : []);
   const [isCameraUploaded, setIsCameraUploaded] = useState(Boolean(editHostel?.isCameraUploaded));
 
   const [loading, setLoading] = useState(false);
@@ -98,50 +101,38 @@ export default function AddHostelListingScreen({ route, navigation }) {
   };
 
   const handlePickFromGallery = async () => {
-    try {
-      const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (status !== 'granted') {
-        toastRef.current?.show('Permission needed to select photos', 'error');
-        return;
-      }
-
-      const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ['images'],
-        allowsMultipleSelection: true,
-        quality: 0.8,
-        selectionLimit: 6 - photos.length
-      });
-
-      if (!result.canceled && result.assets) {
-        const newUris = result.assets.map(a => a.uri);
-        setPhotos(prev => [...prev, ...newUris].slice(0, 6));
-      }
-    } catch (err) {
-      toastRef.current?.show('Failed to pick images', 'error');
+    const remaining = Math.max(1, 6 - photos.length);
+    const res = await pickImagesFromLibrarySafely({
+      allowsMultipleSelection: true,
+      selectionLimit: remaining,
+    });
+    if (!res.granted && res.error) {
+      toastRef.current?.show(res.error, 'error');
+      return;
+    }
+    if (!res.canceled && res.assets.length > 0) {
+      const newUris = res.assets.map((a) => a.uri).filter(Boolean);
+      setPhotos((prev) => [...prev, ...newUris].slice(0, 6));
+    } else if (res.error) {
+      toastRef.current?.show(res.error, 'error');
     }
   };
 
   const handleTakePhotoWithCamera = async () => {
-    try {
-      const { status } = await ImagePicker.requestCameraPermissionsAsync();
-      if (status !== 'granted') {
-        toastRef.current?.show('Camera permission needed', 'error');
-        return;
-      }
-
-      const result = await ImagePicker.launchCameraAsync({
-        quality: 0.8,
-        allowsEditing: true,
-        aspect: [4, 3]
-      });
-
-      if (!result.canceled && result.assets && result.assets.length > 0) {
-        setPhotos(prev => [...prev, result.assets[0].uri].slice(0, 6));
-        setIsCameraUploaded(true);
-        toastRef.current?.show('📷 In-app camera photo added (Verified badge active)', 'success');
-      }
-    } catch (err) {
-      toastRef.current?.show('Failed to capture photo', 'error');
+    const res = await takePhotoWithCameraSafely({
+      allowsEditing: true,
+      aspect: [4, 3],
+    });
+    if (!res.granted && res.error) {
+      toastRef.current?.show(res.error, 'error');
+      return;
+    }
+    if (!res.canceled && res.assets.length > 0 && res.assets[0]?.uri) {
+      setPhotos((prev) => [...prev, res.assets[0].uri].slice(0, 6));
+      setIsCameraUploaded(true);
+      toastRef.current?.show('📷 In-app camera photo added (Verified badge active)', 'success');
+    } else if (res.error) {
+      toastRef.current?.show(res.error, 'error');
     }
   };
 
@@ -309,11 +300,24 @@ export default function AddHostelListingScreen({ route, navigation }) {
               {/* Pinpoint Location Picker Component */}
               <Text style={styles.sectionLabel}>Pinpoint Location on Map</Text>
               <Text style={styles.mapHintText}>Pick hostel location to automatically calculate exact distance to CUI campus.</Text>
+              <TouchableOpacity
+                style={styles.photoActionBtn}
+                onPress={() => setShowLocationPicker(true)}
+                activeOpacity={0.8}
+              >
+                <Feather name="map-pin" size={16} color={colors.primary} />
+                <Text style={[styles.photoActionText, { color: colors.primary }]} numberOfLines={1}>
+                  {coordinates?.lat && coordinates?.lng
+                    ? `Pinpointed (${Number(coordinates.lat).toFixed(4)}, ${Number(coordinates.lng).toFixed(4)}) — Tap to change`
+                    : 'Tap to pinpoint hostel on Attock map'}
+                </Text>
+              </TouchableOpacity>
               <LocationPicker
-                label="Hostel Location"
-                value={coordinates}
+                visible={showLocationPicker}
+                onClose={() => setShowLocationPicker(false)}
+                title="Select Hostel Location"
+                initialLocation={{ address, lat: coordinates?.lat, lng: coordinates?.lng }}
                 onSelectLocation={handleLocationSelect}
-                placeholder="Tap to pinpoint hostel on Wah map"
               />
 
               <View style={styles.rowTwoInputs}>
