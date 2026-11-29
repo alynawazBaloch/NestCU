@@ -257,7 +257,10 @@ router.put('/me', protect, async (req, res, next) => {
     if (avatarUrl !== undefined) {
       if (avatarUrl) {
         const trimmedAvatarUrl = typeof avatarUrl === 'string' ? avatarUrl.trim() : '';
-        const isCloudinaryUrl = trimmedAvatarUrl.startsWith('https://res.cloudinary.com/');
+        const normalizedUrl = /^http:\/\/res\.cloudinary\.com\//i.test(trimmedAvatarUrl)
+          ? trimmedAvatarUrl.replace(/^http:\/\//i, 'https://')
+          : trimmedAvatarUrl;
+        const isCloudinaryUrl = normalizedUrl.startsWith('https://res.cloudinary.com/');
         let isLocalDevUploadUrl = false;
         if (process.env.NODE_ENV !== 'production') {
           try {
@@ -279,7 +282,7 @@ router.put('/me', protect, async (req, res, next) => {
         if (!isCloudinaryUrl && !isLocalDevUploadUrl) {
           return res.status(400).json({ error: 'Avatar URL must be a valid Cloudinary URL.' });
         }
-        user.avatarUrl = trimmedAvatarUrl;
+        user.avatarUrl = normalizedUrl;
       } else {
         if (user.avatarUrl) {
           await deleteCloudinaryImage(user.avatarUrl);

@@ -51,7 +51,6 @@ export default function MyProfileScreen({ navigation }) {
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [focusKey, setFocusKey] = useState(0);
   const [avatarError, setAvatarError] = useState(false);
 
   const [profile, setProfile] = useState(null);
@@ -66,11 +65,16 @@ export default function MyProfileScreen({ navigation }) {
   const [dismissCompleteness, setDismissCompleteness] = useState(false);
   const [activeTab, setActiveTab] = useState('activity');
 
+  const isFetchingRef = React.useRef(false);
+
   useEffect(() => {
     setAvatarError(false);
   }, [profile?.avatarUrl, authUser?.avatarUrl]);
 
   const fetchProfileData = useCallback(async () => {
+    if (isFetchingRef.current) return;
+    isFetchingRef.current = true;
+    const currentAuthUser = useAuthStore.getState().user;
     try {
       const meData = await fetchMe();
       const profileRes = meData?.user ? { data: meData } : await api.get('/users/me');
@@ -79,9 +83,11 @@ export default function MyProfileScreen({ navigation }) {
         setProfile((prev) => ({
           ...(prev || {}),
           ...userData,
-          avatarUrl: userData.avatarUrl ?? prev?.avatarUrl ?? authUser?.avatarUrl ?? '',
+          avatarUrl: userData.avatarUrl ?? prev?.avatarUrl ?? currentAuthUser?.avatarUrl ?? '',
         }));
-        syncUserSnapshot(userData);
+        if (!meData?.user) {
+          syncUserSnapshot(userData);
+        }
       }
       const nextStats = profileRes.data?.stats || null;
       setStats(nextStats);
@@ -120,7 +126,7 @@ export default function MyProfileScreen({ navigation }) {
         console.warn('Error fetching saved items:', savedErr?.message || savedErr);
       }
 
-      const targetId = userData?._id || authUser?._id || authUser?.id;
+      const targetId = userData?._id || currentAuthUser?._id || currentAuthUser?.id;
       if (targetId) {
         const reviewsRes = await api.get(`/profile/${targetId}`).catch(() => ({ data: { reviews: [] } }));
         setReviews(reviewsRes.data.reviews || []);
@@ -129,23 +135,25 @@ export default function MyProfileScreen({ navigation }) {
       if (err?.response?.status !== 401) {
         console.warn('Error fetching profile data:', err?.message || err);
       }
-      if (authUser) {
-        setProfile((prev) => prev || authUser);
+      if (currentAuthUser) {
+        setProfile((prev) => prev || currentAuthUser);
       }
     } finally {
+      isFetchingRef.current = false;
       setLoading(false);
       setRefreshing(false);
     }
-  }, [authUser, fetchMe, syncUserSnapshot]);
+  }, [fetchMe, syncUserSnapshot]);
 
   useFocusEffect(
     useCallback(() => {
-      setFocusKey(prev => prev + 1);
+      setAvatarError(false);
       fetchProfileData();
     }, [fetchProfileData])
   );
 
   const onRefresh = () => {
+    setAvatarError(false);
     setRefreshing(true);
     fetchProfileData();
   };
@@ -626,7 +634,6 @@ export default function MyProfileScreen({ navigation }) {
                 <Feather name="navigation" size={16} color={colors.primary} />
               </View>
               <CountUpNumber
-                key={`rides-${focusKey}`}
                 targetValue={stats.ridesCompleted || stats.rides || 0}
                 style={[styles.statNumber, { color: activeColors.text }]}
               />
@@ -640,7 +647,6 @@ export default function MyProfileScreen({ navigation }) {
                 <Feather name="shopping-bag" size={16} color="#059669" />
               </View>
               <CountUpNumber
-                key={`items-${focusKey}`}
                 targetValue={stats.itemsSold || 0}
                 style={[styles.statNumber, { color: activeColors.text }]}
               />
@@ -654,7 +660,6 @@ export default function MyProfileScreen({ navigation }) {
                 <Feather name="layers" size={16} color="#7C3AED" />
               </View>
               <CountUpNumber
-                key={`posts-${focusKey}`}
                 targetValue={postsCount}
                 style={[styles.statNumber, { color: activeColors.text }]}
               />

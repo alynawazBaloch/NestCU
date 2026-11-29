@@ -76,6 +76,7 @@ export default function HomeScreen({ navigation }) {
   }, []);
 
   const handleRefresh = async () => {
+    setAvatarError(false);
     setRefreshing(true);
     await fetchHomeData();
     setRefreshing(false);

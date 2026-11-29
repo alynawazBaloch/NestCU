@@ -96,7 +96,7 @@ function LiquidGlassTabBar({
 
   useEffect(() => {
     setAvatarError(false);
-  }, [user?.avatarUrl]);
+  }, [user?.avatarUrl, state.index]);
 
   useAnimatedReaction(
     () => isTabBarMinimized.value,

@@ -1,23 +1,30 @@
 import React, { useEffect, useState } from 'react';
 import { Text } from 'react-native';
-import Animated, { 
-  useSharedValue, 
-  useDerivedValue,
+import {
+  useSharedValue,
+  useAnimatedReaction,
   withTiming,
   runOnJS
 } from 'react-native-reanimated';
 
-export default function CountUpNumber({ targetValue, duration = 1000, style }) {
+export default function CountUpNumber({ targetValue = 0, duration = 1000, style }) {
+  const safeTarget = Number.isFinite(Number(targetValue)) ? Number(targetValue) : 0;
   const [number, setNumber] = useState(0);
   const count = useSharedValue(0);
 
   useEffect(() => {
-    count.value = withTiming(targetValue, { duration });
-  }, [targetValue]);
+    count.value = withTiming(safeTarget, { duration });
+  }, [safeTarget, duration]);
 
-  useDerivedValue(() => {
-    runOnJS(setNumber)(Math.floor(count.value));
-  });
+  useAnimatedReaction(
+    () => Math.floor(count.value),
+    (current, previous) => {
+      if (current !== previous) {
+        runOnJS(setNumber)(current);
+      }
+    },
+    []
+  );
 
   return <Text style={style}>{number}</Text>;
 }

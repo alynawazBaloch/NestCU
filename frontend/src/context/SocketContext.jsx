@@ -10,11 +10,11 @@ export const SocketContext = createContext(null);
 export const SocketProvider = ({ children }) => {
   const socketRef = useRef(null);
   const [isConnected, setIsConnected] = useState(false);
-  const user = useAuthStore(state => state.user);
+  const userId = useAuthStore(state => state.user?._id || state.user?.id || null);
   const activeRoomRef = useRef({ type: null, id: null }); // tracks { type: 'conversation'|'studyGroup', id }
 
   useEffect(() => {
-    if (!user) {
+    if (!userId) {
       if (socketRef.current) {
         socketRef.current.disconnect();
         socketRef.current = null;
@@ -73,7 +73,7 @@ export const SocketProvider = ({ children }) => {
         setIsConnected(false);
       }
     };
-  }, [user]);
+  }, [userId]);
 
   const joinRoom = (type, id) => {
     activeRoomRef.current = { type, id };

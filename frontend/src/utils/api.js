@@ -81,8 +81,14 @@ const resolveMediaUrl = (url) => {
   if (!url || typeof url !== 'string') return null;
   const trimmed = url.trim();
   if (!trimmed || trimmed.includes('/mock_')) return null;
+  if (trimmed.startsWith('http://res.cloudinary.com/')) {
+    return trimmed.replace(/^http:\/\//i, 'https://');
+  }
   if (trimmed.startsWith('/uploads/')) {
     return `${API_ORIGIN}${trimmed}`;
+  }
+  if (trimmed.startsWith('uploads/')) {
+    return `${API_ORIGIN}/${trimmed}`;
   }
   const uploadsMatch = trimmed.match(/^https?:\/\/[^/]+(\/uploads\/.+)$/i);
   if (uploadsMatch) {

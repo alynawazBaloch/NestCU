@@ -296,7 +296,8 @@ export default function EditProfileScreen({ navigation }) {
     setUploadError(null);
     try {
       const uri = typeof assetOrUri === 'string' ? assetOrUri : assetOrUri?.uri;
-      const mimeType = (typeof assetOrUri === 'object' && assetOrUri?.mimeType) || 'image/jpeg';
+      const rawMime = typeof assetOrUri === 'object' ? assetOrUri?.mimeType : '';
+      const mimeType = rawMime && rawMime.includes('/') ? rawMime : 'image/jpeg';
       const rawName = (typeof assetOrUri === 'object' && assetOrUri?.fileName) || 'avatar.jpg';
       const fileName = rawName.includes('.') ? rawName : 'avatar.jpg';
 
