@@ -106,6 +106,22 @@ const connectDatabase = async () => {
       console.error(`\n❌ FATAL SECURITY GUARD: Server running with NODE_ENV=${process.env.NODE_ENV || 'development'} but connected to test database "${dbName}". Non-test servers must NOT connect to a database ending with "_test". Refusing to start.`);
       process.exit(1);
     }
+
+    // One-time startup migration: publish any existing pending hostels immediately
+    if (!isTest) {
+      try {
+        const Hostel = require('./models/Hostel');
+        const migrationRes = await Hostel.updateMany(
+          { status: 'pending', isDeleted: { $ne: true } },
+          { $set: { status: 'approved' } }
+        );
+        if (migrationRes?.modifiedCount > 0) {
+          console.log(`Migrated ${migrationRes.modifiedCount} pending hostel(s) to approved status.`);
+        }
+      } catch (migErr) {
+        console.warn('Hostel status migration warning:', migErr?.message || migErr);
+      }
+    }
   } catch (err) {
     console.error('Primary MongoDB connection error:', err.message);
     if (ALLOW_LOCAL_DB_FALLBACK && primaryUri !== LOCAL_MONGODB_URI) {

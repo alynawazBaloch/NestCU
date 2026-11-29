@@ -75,22 +75,24 @@ const computeUserProfileStats = async (userId) => {
     fypCount,
     codingCount,
     resourcesCount,
+    studyGroupsCount,
     booksSold,
     techSold,
   ] = await Promise.all([
     Ride.countDocuments({ driver: userId, status: 'completed', isDeleted: { $ne: true } }),
-    Ride.countDocuments({ driver: userId, status: { $nin: ['cancelled', 'expired'] }, isDeleted: { $ne: true } }),
+    Ride.countDocuments({ driver: userId, isDeleted: { $ne: true } }),
     Hostel.countDocuments({ owner: userId, isDeleted: { $ne: true } }),
     Book.countDocuments({ seller: userId, isDeleted: { $ne: true } }),
     TechItem.countDocuments({ seller: userId, isDeleted: { $ne: true } }),
     FYPPost.countDocuments({ author: userId, isDeleted: { $ne: true } }),
     CodingQuestion.countDocuments({ author: userId, isDeleted: { $ne: true } }),
     StudyResource.countDocuments({ uploader: userId, isDeleted: { $ne: true } }),
+    StudyGroup.countDocuments({ createdBy: userId, isActive: { $ne: false } }),
     Book.countDocuments({ seller: userId, status: 'sold', isDeleted: { $ne: true } }),
     TechItem.countDocuments({ seller: userId, status: 'sold', isDeleted: { $ne: true } }),
   ]);
 
-  const academicCount = fypCount + codingCount + resourcesCount;
+  const academicCount = fypCount + codingCount + resourcesCount + studyGroupsCount;
   const postsCount = booksCount + techCount + hostelsCount + ridesCreated + academicCount;
   const itemsSold = booksSold + techSold;
   const totalListings = ridesCreated + hostelsCount + booksCount + techCount;
@@ -104,12 +106,13 @@ const computeUserProfileStats = async (userId) => {
     tech: techCount,
     academic: academicCount,
     posts: postsCount,
+    postsCount,
     itemsSold,
     totalListings,
   };
 };
 
-// GET /api/profile/me (and /api/users/me) - get current user profile details
+// GET /api/profile/me and GET /api/users/me - get current user profile details & live stats
 router.get('/me', protect, async (req, res, next) => {
   try {
     const userId = req.user._id;
@@ -135,6 +138,7 @@ router.get('/me', protect, async (req, res, next) => {
 
     res.status(200).json({
       user,
+      postsCount: stats.postsCount,
       stats,
       reviewCount
     });
@@ -937,15 +941,26 @@ router.get('/:id', protect, async (req, res, next) => {
   }
 });
 
-// POST /api/profile/upload - upload a profile photo with signature check, 400x400 crop, and old avatar cleanup
-router.post('/upload', protect, upload.single('photo'), async (req, res, next) => {
+// Shared avatar upload handler for POST /api/profile/upload and POST /api/users/avatar
+const avatarUploadMiddleware = upload.fields([
+  { name: 'photo', maxCount: 1 },
+  { name: 'avatar', maxCount: 1 },
+]);
+
+const handleAvatarUpload = async (req, res) => {
   try {
-    if (!req.file || !req.file.buffer) {
+    const uploadedFile =
+      req.file ||
+      req.files?.photo?.[0] ||
+      req.files?.avatar?.[0] ||
+      null;
+
+    if (!uploadedFile || !uploadedFile.buffer) {
       return res.status(400).json({ error: 'No file uploaded.' });
     }
 
     // Verify real image magic signatures
-    if (!isValidImageBuffer(req.file.buffer)) {
+    if (!isValidImageBuffer(uploadedFile.buffer)) {
       return res.status(400).json({ error: 'Invalid file provided' });
     }
 
@@ -953,7 +968,7 @@ router.post('/upload', protect, upload.single('photo'), async (req, res, next) =
     const previousAvatarUrl = user?.avatarUrl;
 
     // Upload new avatar to Cloudinary first (with square face-detection crop) before removing old asset
-    let url = await uploadImageBuffer(req.file.buffer, {
+    let url = await uploadImageBuffer(uploadedFile.buffer, {
       folder: 'nestcu/avatars',
       transformation: [
         { width: 400, height: 400, crop: 'fill', gravity: 'face' }
@@ -978,7 +993,11 @@ router.post('/upload', protect, upload.single('photo'), async (req, res, next) =
       await deleteCloudinaryImage(previousAvatarUrl).catch(() => {});
     }
 
-    res.status(200).json({ url });
+    const sanitizedUser = user
+      ? await User.findById(req.user._id).select('-passwordHash')
+      : null;
+
+    res.status(200).json({ url, avatarUrl: url, user: sanitizedUser });
   } catch (err) {
     if (err.message && err.message.includes('Invalid')) {
       return res.status(400).json({ error: 'Invalid file provided' });
@@ -986,7 +1005,10 @@ router.post('/upload', protect, upload.single('photo'), async (req, res, next) =
     console.error('Photo upload error:', err);
     return res.status(502).json({ error: 'Photo upload failed, please try again' });
   }
-});
+};
+
+router.post('/upload', protect, avatarUploadMiddleware, handleAvatarUpload);
+router.post('/avatar', protect, avatarUploadMiddleware, handleAvatarUpload);
 
 // PUT /api/profile/push-token - register or clear expo push token
 router.put('/push-token', protect, async (req, res, next) => {

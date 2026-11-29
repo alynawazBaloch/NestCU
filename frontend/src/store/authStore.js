@@ -105,6 +105,7 @@ export const useAuthStore = create((set, get) => ({
         const merged = get().updateUser(fetchedUser, { allowClearAvatar: false });
         return {
           user: merged,
+          postsCount: res.data?.postsCount ?? res.data?.stats?.posts ?? 0,
           stats: res.data?.stats || null,
           reviewCount: res.data?.reviewCount || 0,
         };

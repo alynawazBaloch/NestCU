@@ -56,6 +56,7 @@ export default function MyProfileScreen({ navigation }) {
 
   const [profile, setProfile] = useState(null);
   const [stats, setStats] = useState(null);
+  const [postsCount, setPostsCount] = useState(0);
   const [activity, setActivity] = useState([]);
   const [listings, setListings] = useState([]);
   const [reviews, setReviews] = useState([]);
@@ -72,7 +73,7 @@ export default function MyProfileScreen({ navigation }) {
   const fetchProfileData = useCallback(async () => {
     try {
       const meData = await fetchMe();
-      const profileRes = meData?.user ? { data: meData } : await api.get('/profile/me');
+      const profileRes = meData?.user ? { data: meData } : await api.get('/users/me');
       const userData = profileRes.data?.user;
       if (userData) {
         setProfile((prev) => ({
@@ -82,7 +83,18 @@ export default function MyProfileScreen({ navigation }) {
         }));
         syncUserSnapshot(userData);
       }
-      setStats(profileRes.data?.stats || null);
+      const nextStats = profileRes.data?.stats || null;
+      setStats(nextStats);
+      setPostsCount(
+        profileRes.data?.postsCount ??
+          nextStats?.postsCount ??
+          nextStats?.posts ??
+          ((nextStats?.books || 0) +
+            (nextStats?.tech || 0) +
+            (nextStats?.hostels || 0) +
+            (nextStats?.ridesCreated || nextStats?.rides || 0) +
+            (nextStats?.academic || 0))
+      );
       setReviewCount(profileRes.data?.reviewCount || 0);
 
       const [activityRes, listingsRes] = await Promise.all([
@@ -643,14 +655,7 @@ export default function MyProfileScreen({ navigation }) {
               </View>
               <CountUpNumber
                 key={`posts-${focusKey}`}
-                targetValue={
-                  stats.posts ??
-                  ((stats.books || 0) +
-                    (stats.tech || 0) +
-                    (stats.hostels || 0) +
-                    (stats.ridesCreated || stats.rides || 0) +
-                    (stats.academic || 0))
-                }
+                targetValue={postsCount}
                 style={[styles.statNumber, { color: activeColors.text }]}
               />
               <Text style={[styles.statLabel, { color: activeColors.textSecondary }]}>Posts</Text>

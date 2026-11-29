@@ -26,21 +26,12 @@ const calculateDistanceFromCUI = (lat, lng) => {
   return parseFloat((R * c).toFixed(1));
 };
 
-// GET /api/hostels - returns approved hostels plus the logged-in owner's own pending/re_review listings
+// GET /api/hostels - returns approved active listings immediately
 exports.getHostels = async (req, res, next) => {
   try {
     const { genderPolicy, priceMin, priceMax, amenities, search } = req.query;
 
-    const statusClause = req.user?._id
-      ? {
-          $or: [
-            { status: 'approved' },
-            { status: { $in: ['pending', 're_review'] }, owner: req.user._id },
-          ],
-        }
-      : { status: 'approved' };
-
-    const andClauses = [{ isDeleted: { $ne: true } }, statusClause];
+    const andClauses = [{ isDeleted: { $ne: true } }, { status: 'approved' }];
 
     if (genderPolicy && genderPolicy.toLowerCase() !== 'all') {
       andClauses.push({ genderPolicy: genderPolicy.toLowerCase() });
@@ -146,9 +137,9 @@ exports.createHostel = async (req, res, next) => {
       photos: photoList,
       description: description.trim(),
       contactNumber: contactNumber ? contactNumber.trim() : '',
-      coordinates: parsedCoords || { lat: 33.7660, lng: 72.3600 },
+      coordinates: parsedCoords || { lat: 33.7830, lng: 72.3526 },
       isCameraUploaded: Boolean(isCameraUploaded),
-      status: 'pending',
+      status: 'approved',
       isActive: true,
       isDeleted: false
     });
@@ -158,7 +149,7 @@ exports.createHostel = async (req, res, next) => {
     // Increment user's hostel listing count
     await User.findByIdAndUpdate(req.user._id, { $inc: { 'listingsCount.hostels': 1 } });
 
-    res.status(201).json({ message: 'Hostel listing created successfully', hostel });
+    res.status(201).json({ message: 'Hostel listing published successfully', hostel });
   } catch (error) {
     next(error);
   }
@@ -292,26 +283,16 @@ exports.updateHostel = async (req, res, next) => {
       hostel.distanceFromCUI = parseFloat(distanceFromCUI);
     }
 
-    // Apply Approval / Pending Rule
-    if (coreFieldsChanged) {
-      if (hostel.status === 'approved') {
-        hostel.status = 're_review';
-      } else {
-        hostel.status = 'pending';
-      }
-      hostel.rejectionReason = null;
-      hostel.changesRequestedNotes = null;
-    } else if (hostel.status === 'rejected' || hostel.status === 'changes_requested') {
-      hostel.status = 'pending';
+    // Publish updated listings immediately without holding them in pending moderation
+    if (hostel.status === 'pending' || hostel.status === 're_review' || hostel.status === 'rejected' || hostel.status === 'changes_requested') {
+      hostel.status = 'approved';
       hostel.rejectionReason = null;
       hostel.changesRequestedNotes = null;
     }
 
     await hostel.save();
     res.status(200).json({ 
-      message: (hostel.status === 'pending' || hostel.status === 're_review')
-        ? 'Listing updated and submitted for admin review.' 
-        : 'Listing updated successfully.', 
+      message: 'Listing updated successfully.', 
       hostel 
     });
   } catch (error) {

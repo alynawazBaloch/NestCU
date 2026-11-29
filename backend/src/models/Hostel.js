@@ -47,7 +47,7 @@ const hostelSchema = new mongoose.Schema({
   status: {
     type: String,
     enum: ['pending', 'approved', 'rejected', 'changes_requested', 're_review'],
-    default: 'pending'
+    default: 'approved'
   },
   rejectionReason: {
     type: String

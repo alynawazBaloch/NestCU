@@ -301,6 +301,7 @@ export default function EditProfileScreen({ navigation }) {
       const fileName = rawName.includes('.') ? rawName : 'avatar.jpg';
 
       const formData = new FormData();
+      let uploadedUrl = '';
       if (Platform.OS === 'web') {
         let fileOrBlob = typeof assetOrUri === 'object' ? assetOrUri?.file : null;
         if (!fileOrBlob && uri) {
@@ -310,26 +311,27 @@ export default function EditProfileScreen({ navigation }) {
         if (!fileOrBlob) {
           throw new Error('Could not read selected image');
         }
-        formData.append('photo', fileOrBlob, fileName);
-        const res = await api.post('/profile/upload', formData, {
+        formData.append('avatar', fileOrBlob, fileName);
+        const res = await api.post('/users/avatar', formData, {
           headers: { 'Content-Type': undefined },
           transformRequest: (data) => data
         });
-        return res.data.url;
+        uploadedUrl = res.data?.avatarUrl || res.data?.url || '';
+      } else {
+        formData.append('avatar', {
+          uri,
+          name: fileName,
+          type: mimeType
+        });
+
+        const res = await api.post('/users/avatar', formData, {
+          headers: { 'Content-Type': undefined },
+          transformRequest: (data) => data,
+          timeout: 60000
+        });
+        uploadedUrl = res.data?.avatarUrl || res.data?.url || '';
       }
 
-      formData.append('photo', {
-        uri,
-        name: fileName,
-        type: mimeType
-      });
-
-      const res = await api.post('/profile/upload', formData, {
-        headers: { 'Content-Type': undefined },
-        transformRequest: (data) => data,
-        timeout: 60000
-      });
-      const uploadedUrl = res.data?.url;
       if (!uploadedUrl || typeof uploadedUrl !== 'string' || uploadedUrl.startsWith('file://')) {
         throw new Error('Server did not return a permanent image URL');
       }

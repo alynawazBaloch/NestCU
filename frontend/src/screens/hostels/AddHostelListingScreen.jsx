@@ -243,7 +243,7 @@ export default function AddHostelListingScreen({ route, navigation }) {
           });
         });
         await api.post('/hostels', formData, { timeout: 60000 });
-        toastRef.current?.show('Hostel submitted! Shown with Pending Approval badge.', 'success');
+        toastRef.current?.show('Hostel listing published!', 'success');
       } else {
         const payload = {
           name: name.trim(),
@@ -259,7 +259,7 @@ export default function AddHostelListingScreen({ route, navigation }) {
           isCameraUploaded
         };
         await api.post('/hostels', payload);
-        toastRef.current?.show('Hostel submitted! Shown with Pending Approval badge.', 'success');
+        toastRef.current?.show('Hostel listing published!', 'success');
       }
 
       setLoading(false);
