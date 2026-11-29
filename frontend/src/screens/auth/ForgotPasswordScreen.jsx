@@ -70,7 +70,7 @@ export default function ForgotPasswordScreen({ navigation }) {
           navigation.navigate('OTPVerification', { purpose: 'password_reset', email: cleanEmail });
         }, 1000);
       } else {
-        const errorMsg = error.response?.data?.error || 'Something went wrong. Please try again.';
+        const errorMsg = error.response?.data?.message || error.response?.data?.error || 'Something went wrong. Please try again.';
         toastRef.current.show(errorMsg, 'error');
       }
     }

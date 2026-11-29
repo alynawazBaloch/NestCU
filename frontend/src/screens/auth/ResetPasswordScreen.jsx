@@ -20,7 +20,7 @@ import api from '../../utils/api';
 import Svg, { Path, Circle } from 'react-native-svg';
 
 export default function ResetPasswordScreen({ route, navigation }) {
-  const { email = '', otp = '' } = route.params || {};
+  const { email = '', otp = '', resetToken = '' } = route.params || {};
   const toastRef = useRef(null);
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -97,32 +97,31 @@ export default function ResetPasswordScreen({ route, navigation }) {
       await api.post('/auth/reset-password', {
         email: typeof email === 'string' ? email.trim().toLowerCase() : '',
         otp,
+        resetToken,
         newPassword: newPassword.trim()
       });
 
       setLoading(false);
       setShowSuccessAnim(true);
 
-      // Play success animation, show toast, and route to Login
+      // Play success animation, show toast, and route cleanly to Login
       setTimeout(() => {
-        toastRef.current.show('Password reset successfully!', 'success');
+        toastRef.current?.show('Password reset successfully!', 'success');
         setTimeout(() => {
-          navigation.replace('Login');
-        }, 1500);
-      }, 1000);
+          navigation.reset({
+            index: 0,
+            routes: [{ name: 'Login' }],
+          });
+        }, 1200);
+      }, 900);
     } catch (error) {
       setLoading(false);
-      const status = error.response ? error.response.status : 500;
-      const errorMsg = error.response?.data?.error || 'Failed to reset password';
+      const errorMsg =
+        error.response?.data?.message ||
+        error.response?.data?.error ||
+        'Failed to reset password';
 
-      if (status === 410) {
-        toastRef.current.show('Session expired. Please start again.', 'error');
-        setTimeout(() => {
-          navigation.navigate('ForgotPassword');
-        }, 1500);
-      } else {
-        toastRef.current.show(errorMsg, 'error');
-      }
+      toastRef.current?.show(errorMsg, 'error');
     }
   };
 

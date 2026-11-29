@@ -4,6 +4,7 @@ const {
   getAuthConfig,
   register,
   verifyOtp,
+  verifyResetOtp,
   resendOtp,
   login,
   refreshToken,
@@ -151,6 +152,7 @@ router.post('/logout-all', logoutLimiter, protect, logoutAll);
 // Sensitive routes with strict (IP + email) and account-wide brute-force limits
 router.post('/register', sensitiveLimiters, register);
 router.post('/verify-otp', sensitiveLimiters, verifyOtp);
+router.post('/verify-reset-otp', sensitiveLimiters, verifyResetOtp);
 router.post('/resend-otp', sensitiveLimiters, resendOtp);
 router.post('/login', sensitiveLimiters, login);
 router.post('/forgot-password', sensitiveLimiters, forgotPassword);

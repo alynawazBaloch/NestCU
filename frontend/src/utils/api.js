@@ -150,6 +150,7 @@ const AUTH_ENDPOINTS = [
   '/auth/register',
   '/auth/refresh-token',
   '/auth/verify-otp',
+  '/auth/verify-reset-otp',
   '/auth/resend-otp',
   '/auth/forgot-password',
   '/auth/reset-password',

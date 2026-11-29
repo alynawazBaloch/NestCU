@@ -660,4 +660,72 @@ test.describe('NestCU Auth & Security Tests', () => {
     const docCount = await User.collection.countDocuments({ email: normalizedEmail });
     expect(docCount).toBe(1);
   });
+
+  test('22. Regression: forgot-password -> verify-reset-otp -> reset-password -> login with new password succeeds without session-expired error', async ({ request }) => {
+    const email = 'fa23-bcs-310@cuiatk.edu.pk';
+    const oldPassword = 'OldPassword123!';
+    const newPassword = 'NewPassword456!';
+
+    // 1. Register & verify user
+    const regRes = await registerUser(request, {
+      email,
+      name: 'Reset Flow Student',
+      password: oldPassword,
+      department: 'BCS',
+      yearOfStudy: '3rd Year'
+    });
+    expect(regRes.status()).toBe(201);
+    const { testOtp } = await regRes.json();
+    const regVerify = await verifyOTP(request, { email, otp: testOtp, purpose: 'registration' });
+    expect(regVerify.status()).toBe(200);
+
+    // 2. Request password reset OTP
+    const forgotRes = await request.post('/api/auth/forgot-password', { data: { email } });
+    expect(forgotRes.status()).toBe(200);
+
+    // Set deterministic OTP hash in test DB for verification step
+    const resetOtp = '654321';
+    const otpRec = await getLatestOTP(email, 'password_reset');
+    expect(otpRec).not.toBeNull();
+    otpRec.otpHash = OTP.hashOtp(email, 'password_reset', resetOtp);
+    await otpRec.save();
+
+    // 3. Verify OTP via verify-reset-otp (must NOT consume OTP prematurely and returns resetToken)
+    const verifyResetRes = await request.post('/api/auth/verify-reset-otp', {
+      data: { email, otp: resetOtp }
+    });
+    expect(verifyResetRes.status()).toBe(200);
+    const verifyResetBody = await verifyResetRes.json();
+    expect(verifyResetBody.resetToken).toBeTruthy();
+
+    // 4. Reset password with verified email + otp + resetToken -> must return 200 (never 401/410)
+    const resetRes = await request.post('/api/auth/reset-password', {
+      data: {
+        email,
+        otp: resetOtp,
+        resetToken: verifyResetBody.resetToken,
+        newPassword
+      }
+    });
+    expect(resetRes.status()).toBe(200);
+    const resetBody = await resetRes.json();
+    expect(resetBody.message).toContain('Password reset successful');
+
+    // 5. Reusing consumed resetToken returns 400 (never 401)
+    const replayRes = await request.post('/api/auth/reset-password', {
+      data: {
+        email,
+        otp: resetOtp,
+        resetToken: verifyResetBody.resetToken,
+        newPassword: 'AnotherPass789!'
+      }
+    });
+    expect(replayRes.status()).toBe(400);
+
+    // 6. Login with new password succeeds (200) and old password fails (401)
+    const loginNew = await loginUser(request, { email, password: newPassword });
+    expect(loginNew.status()).toBe(200);
+    const loginOld = await loginUser(request, { email, password: oldPassword });
+    expect(loginOld.status()).toBe(401);
+  });
 });

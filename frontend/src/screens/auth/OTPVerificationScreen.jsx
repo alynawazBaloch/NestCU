@@ -149,13 +149,17 @@ export default function OTPVerificationScreen({ route, navigation }) {
           navigation.replace('MainTab');
         }, 1500);
       } else {
-        // password_reset
-        navigation.navigate('ResetPassword', { email, otp: otpCode });
+        // password_reset - forward cleanEmail, verified otp, and signed resetToken
+        navigation.navigate('ResetPassword', {
+          email: cleanEmail,
+          otp: otpCode,
+          resetToken: response.data?.resetToken || '',
+        });
       }
     } catch (err) {
       setLoading(false);
       const status = err.response ? err.response.status : 500;
-      const errorText = err.response?.data?.error || 'Verification failed';
+      const errorText = err.response?.data?.message || err.response?.data?.error || 'Verification failed';
 
       // Shake effect on error
       shakeWrapperRef.current.shake();

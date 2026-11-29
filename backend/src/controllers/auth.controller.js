@@ -224,12 +224,12 @@ const verifyOtp = async (req, res, next) => {
       });
     }
 
-    // OTP is correct - mark used immediately to prevent replay
-    otpRecord.isUsed = true;
-    otpRecord.isActive = false;
-    await otpRecord.save();
-
     if (purpose === 'registration') {
+      // OTP is correct for registration - mark used immediately to prevent replay
+      otpRecord.isUsed = true;
+      otpRecord.isActive = false;
+      await otpRecord.save();
+
       const user = await User.findOne({ email: cleanEmail });
       if (!user) {
         return res.status(404).json({ error: 'User not found' });
@@ -251,14 +251,30 @@ const verifyOtp = async (req, res, next) => {
           name: user.name,
           department: user.department,
           yearOfStudy: user.yearOfStudy,
-          role: user.role
+          role: user.role,
+          avatarUrl: user.avatarUrl || ''
         }
       });
     } else if (purpose === 'password_reset') {
+      // Keep OTP active until resetPassword consumes it, and issue a 15-minute signed resetToken
+      otpRecord.expiresAt = new Date(Math.max(otpRecord.expiresAt.getTime(), Date.now() + 15 * 60 * 1000));
+      await otpRecord.save();
+
+      const resetToken = jwt.sign(
+        {
+          email: cleanEmail,
+          purpose: 'password_reset',
+          otpId: otpRecord._id.toString()
+        },
+        process.env.JWT_ACCESS_SECRET,
+        { expiresIn: '15m' }
+      );
+
       return res.status(200).json({
         message: 'OTP verified successfully. Proceed to reset password.',
         email: cleanEmail,
-        otp
+        otp,
+        resetToken
       });
     }
 
@@ -572,54 +588,123 @@ const forgotPassword = async (req, res, next) => {
   }
 };
 
+// POST /api/auth/verify-reset-otp - alias dedicated to password reset OTP verification
+const verifyResetOtp = async (req, res, next) => {
+  req.body = { ...(req.body || {}), purpose: 'password_reset', otp: req.body?.otp ?? req.body?.code };
+  return verifyOtp(req, res, next);
+};
+
 // POST /api/auth/reset-password
 const resetPassword = async (req, res, next) => {
   try {
-    const { email, otp, newPassword } = req.body;
-    const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
-
-    if (!cleanEmail || !emailRegex.test(cleanEmail)) {
-      return res.status(403).json({ error: 'Invalid email format' });
-    }
+    const { email, otp, code, resetToken, newPassword, password } = req.body;
+    const passwordToSet = newPassword !== undefined ? newPassword : password;
+    let cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    const submittedOtp = otp !== undefined ? otp : code;
 
     const passwordRegex = /^(?=.*[0-9]).{8,}$/;
-    if (typeof newPassword !== 'string' || !passwordRegex.test(newPassword)) {
-      return res.status(400).json({ error: 'Password must be at least 8 characters and contain at least one number' });
+    if (typeof passwordToSet !== 'string' || !passwordRegex.test(passwordToSet)) {
+      return res.status(400).json({
+        error: 'Password must be at least 8 characters and contain at least one number',
+        message: 'Password must be at least 8 characters and contain at least one number'
+      });
     }
 
-    // Find latest OTP for password_reset
-    const otpRecord = await OTP.findOne({ email: cleanEmail, purpose: 'password_reset' }).sort({ createdAt: -1 });
+    let otpRecord = null;
 
-    if (!otpRecord) {
-      return res.status(410).json({ error: 'Session expired. Please start again.' });
-    }
+    if (resetToken && typeof resetToken === 'string') {
+      let decoded;
+      try {
+        decoded = jwt.verify(resetToken, process.env.JWT_ACCESS_SECRET);
+      } catch (tokenErr) {
+        return res.status(400).json({
+          error: 'Invalid or expired reset code. Please request a new one.',
+          message: 'Invalid or expired reset code. Please request a new one.'
+        });
+      }
 
-    // If OTP is already used or inactive or expired
-    if (otpRecord.isUsed || !otpRecord.isActive || otpRecord.isDeleted || otpRecord.expiresAt < new Date()) {
-      return res.status(410).json({ error: 'Session expired. Please start again.' });
-    }
+      if (!decoded || decoded.purpose !== 'password_reset') {
+        return res.status(400).json({
+          error: 'Invalid reset token.',
+          message: 'Invalid reset token.'
+        });
+      }
 
-    // Constant-time matching using HMAC-SHA256 and timingSafeEqual
-    const isMatch = otpRecord.verifyCode(otp);
-    if (!isMatch) {
-      otpRecord.attempts = (otpRecord.attempts || 0) + 1;
-      await otpRecord.save();
-      return res.status(400).json({ error: 'Invalid verification code.' });
+      if (!cleanEmail && decoded.email) {
+        cleanEmail = String(decoded.email).trim().toLowerCase();
+      }
+      if (decoded.email && cleanEmail !== String(decoded.email).trim().toLowerCase()) {
+        return res.status(400).json({
+          error: 'Reset token does not match email.',
+          message: 'Reset token does not match email.'
+        });
+      }
+
+      otpRecord = decoded.otpId
+        ? await OTP.findById(decoded.otpId)
+        : await OTP.findOne({ email: cleanEmail, purpose: 'password_reset' }).sort({ createdAt: -1 });
+
+      if (!otpRecord || otpRecord.isUsed || !otpRecord.isActive || otpRecord.isDeleted || otpRecord.expiresAt < new Date()) {
+        return res.status(400).json({
+          error: 'Invalid or expired reset code. Please request a new one.',
+          message: 'Invalid or expired reset code. Please request a new one.'
+        });
+      }
+    } else {
+      if (!cleanEmail || !emailRegex.test(cleanEmail)) {
+        return res.status(400).json({
+          error: 'Valid email is required',
+          message: 'Valid email is required'
+        });
+      }
+
+      if (!submittedOtp || typeof submittedOtp !== 'string') {
+        return res.status(400).json({
+          error: 'Verification code is required.',
+          message: 'Verification code is required.'
+        });
+      }
+
+      otpRecord = await OTP.findOne({ email: cleanEmail, purpose: 'password_reset' }).sort({ createdAt: -1 });
+
+      if (!otpRecord || otpRecord.isUsed || !otpRecord.isActive || otpRecord.isDeleted || otpRecord.expiresAt < new Date()) {
+        return res.status(400).json({
+          error: 'Invalid or expired reset code. Please request a new one.',
+          message: 'Invalid or expired reset code. Please request a new one.'
+        });
+      }
+
+      if (otpRecord.attempts >= 5) {
+        return res.status(400).json({
+          error: 'Too many attempts. Please request a new reset code.',
+          message: 'Too many attempts. Please request a new reset code.'
+        });
+      }
+
+      const isMatch = otpRecord.verifyCode(submittedOtp.trim());
+      if (!isMatch) {
+        otpRecord.attempts = (otpRecord.attempts || 0) + 1;
+        await otpRecord.save();
+        return res.status(400).json({
+          error: 'Invalid verification code.',
+          message: 'Invalid verification code.'
+        });
+      }
     }
 
     const user = await User.findOne({ email: cleanEmail });
     if (!user) {
-      return res.status(404).json({ error: 'User not found' });
+      return res.status(404).json({ error: 'User not found', message: 'User not found' });
     }
 
-    // Hash password with bcrypt (saltRounds: 12)
-    const passwordHash = await bcrypt.hash(newPassword, 12);
+    // Hash password once directly into passwordHash (User pre-save hook skips hashing when passwordHash is modified)
+    const passwordHash = await bcrypt.hash(passwordToSet, 12);
     user.passwordHash = passwordHash;
-    // Invalidate other devices
+    user.password = undefined;
     user.tokenVersion = (user.tokenVersion || 0) + 1;
     await user.save();
 
-    // Mark OTP as used and inactive immediately (prevents replay attacks)
+    // Clear / consume OTP ONLY after the new password has been saved
     otpRecord.isUsed = true;
     otpRecord.isActive = false;
     otpRecord.isDeleted = true;
@@ -714,6 +799,7 @@ module.exports = {
   getAuthConfig,
   register,
   verifyOtp,
+  verifyResetOtp,
   resendOtp,
   login,
   refreshToken: refreshTokenHandler,
