@@ -21,9 +21,16 @@ import FilterChip from '../../components/animated/FilterChip';
 import SkeletonShimmer from '../../components/animated/SkeletonShimmer';
 import AnimatedButton from '../../components/animated/AnimatedButton';
 import Toast from '../../components/animated/Toast';
-import MapView, { Marker, Polyline, PROVIDER_DEFAULT } from '../../components/maps/AppMapView';
+import MapView, { Marker, Polyline } from '../../components/maps/AppMapView';
+import { PROVIDER_GOOGLE } from 'react-native-maps';
+import * as Location from 'expo-location';
 import MapErrorBoundary from '../../components/maps/MapErrorBoundary';
-import { CAMPUS_DEFAULT_COORDS } from '../../utils/locationHelper';
+import {
+  CAMPUS_DEFAULT_COORDS,
+  CAMPUS_DEFAULT_REGION,
+  getSafeCurrentPosition,
+  isValidCoordPair,
+} from '../../utils/locationHelper';
 import GlassCard from '../../components/glass/GlassCard';
 import LocationPicker from '../../components/maps/LocationPicker';
 import SeatSegmentedIndicator from '../../components/rides/SeatSegmentedIndicator';
@@ -38,6 +45,7 @@ const DEFAULT_FREQUENT_ROUTES = [
 
 export default function RidesHomeScreen({ navigation }) {
   const toastRef = useRef(null);
+  const mapRef = useRef(null);
   const { user } = useAuthStore();
   
   const [activeTab, setActiveTab] = useState('Find'); // 'Find' | 'Offer'
@@ -47,6 +55,44 @@ export default function RidesHomeScreen({ navigation }) {
   const [refreshing, setRefreshing] = useState(false);
   const [selectedRidePreview, setSelectedRidePreview] = useState(null);
   const [frequentRoutes, setFrequentRoutes] = useState(DEFAULT_FREQUENT_ROUTES);
+  const [hasLocationPermission, setHasLocationPermission] = useState(false);
+  const [mapRegion, setMapRegion] = useState(CAMPUS_DEFAULT_REGION);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const res = await getSafeCurrentPosition({
+        accuracy: Location.Accuracy.Balanced,
+        onLastKnownPosition: (lastCoords) => {
+          if (!active) return;
+          setHasLocationPermission(true);
+          const fastReg = {
+            latitude: lastCoords.latitude,
+            longitude: lastCoords.longitude,
+            latitudeDelta: 0.02,
+            longitudeDelta: 0.02,
+          };
+          setMapRegion(fastReg);
+          mapRef.current?.animateToRegion?.(fastReg, 400);
+        },
+      });
+      if (!active) return;
+      setHasLocationPermission(Boolean(res.granted));
+      if (!res.isFallback && isValidCoordPair(res.coords?.latitude, res.coords?.longitude)) {
+        const gpsReg = {
+          latitude: res.coords.latitude,
+          longitude: res.coords.longitude,
+          latitudeDelta: 0.02,
+          longitudeDelta: 0.02,
+        };
+        setMapRegion(gpsReg);
+        mapRef.current?.animateToRegion?.(gpsReg, 500);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Filter states & LocationPickers
   const [selectedFrom, setSelectedFrom] = useState(null);
@@ -334,13 +380,17 @@ export default function RidesHomeScreen({ navigation }) {
             <View style={styles.mapContainer}>
               <MapErrorBoundary fallbackTitle="Rides Map Unavailable" fallbackCoords={CAMPUS_DEFAULT_COORDS}>
                 <MapView
+                  ref={mapRef}
                   style={StyleSheet.absoluteFillObject}
-                  provider={PROVIDER_DEFAULT}
-                  initialRegion={{
-                    latitude: CAMPUS_DEFAULT_COORDS.latitude,
-                    longitude: CAMPUS_DEFAULT_COORDS.longitude,
-                    latitudeDelta: 0.04,
-                    longitudeDelta: 0.04,
+                  provider={PROVIDER_GOOGLE}
+                  initialRegion={CAMPUS_DEFAULT_REGION}
+                  region={isValidCoordPair(mapRegion?.latitude, mapRegion?.longitude) ? mapRegion : CAMPUS_DEFAULT_REGION}
+                  showsUserLocation={hasLocationPermission}
+                  showsMyLocationButton={hasLocationPermission}
+                  onRegionChangeComplete={(r) => {
+                    if (isValidCoordPair(r?.latitude, r?.longitude)) {
+                      setMapRegion(r);
+                    }
                   }}
                 >
                   {rides.map((item, idx) => {
@@ -618,36 +668,36 @@ const styles = StyleSheet.create({
   tabActive: { borderBottomColor: colors.primary },
   tabText: { ...typography.body, color: colors.textSecondary, fontWeight: '600' },
   tabTextActive: { color: colors.primary, fontWeight: '700' },
-  frequentRoutesBar: { paddingVertical: spacing.xs, backgroundColor: 'rgba(15, 23, 42, 0.7)', borderBottomWidth: 1, borderBottomColor: colors.border },
+  frequentRoutesBar: { paddingVertical: spacing.xs, backgroundColor: '#F1F5F9', borderBottomWidth: 1, borderBottomColor: '#E2E8F0' },
   frequentScroll: { paddingHorizontal: spacing.base, alignItems: 'center', gap: spacing.xs },
-  frequentLabel: { ...typography.caption, color: colors.textTertiary, fontWeight: '700', marginRight: 4 },
-  frequentChip: { flexDirection: 'row', alignItems: 'center', paddingVertical: 4, paddingHorizontal: 10, borderRadius: radii.full, backgroundColor: 'rgba(99, 102, 241, 0.12)', borderWidth: 1, borderColor: 'rgba(99, 102, 241, 0.3)' },
-  frequentChipText: { ...typography.caption, color: colors.primaryLight, fontWeight: '600', maxWidth: 140 },
-  filtersRow: { paddingVertical: spacing.sm, backgroundColor: colors.surface, borderBottomWidth: 1, borderBottomColor: colors.border },
+  frequentLabel: { ...typography.caption, lineHeight: 16, includeFontPadding: false, color: colors.textSecondary, fontWeight: '700', marginRight: 4 },
+  frequentChip: { flexDirection: 'row', alignItems: 'center', paddingVertical: 5, paddingHorizontal: 10, borderRadius: radii.full, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#CBD5E1' },
+  frequentChipText: { ...typography.caption, lineHeight: 16, paddingVertical: 1, includeFontPadding: false, color: colors.primary, fontWeight: '600', maxWidth: 140 },
+  filtersRow: { paddingVertical: spacing.sm, backgroundColor: colors.surface, borderBottomWidth: 1, borderBottomColor: '#E2E8F0' },
   filtersScroll: { paddingHorizontal: spacing.xl, gap: spacing.sm },
   clearFiltersBtn: { paddingVertical: spacing.xs, paddingHorizontal: spacing.sm, justifyContent: 'center' },
-  clearFiltersBtnText: { ...typography.bodySmall, color: colors.danger, fontWeight: '700' },
+  clearFiltersBtnText: { ...typography.bodySmall, lineHeight: 18, includeFontPadding: false, color: colors.danger, fontWeight: '700' },
   listContent: { padding: spacing.xl, gap: spacing.base },
   skeletonList: { padding: spacing.xl, gap: spacing.base },
   skeletonCard: { borderRadius: radii.md },
-  rideCard: { borderRadius: radii.lg, padding: spacing.base, marginVertical: 2 },
+  rideCard: { borderRadius: 16, padding: spacing.base, marginVertical: 2, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E2E8F0' },
   driverInfo: { flexDirection: 'row', alignItems: 'center', gap: spacing.base, marginBottom: spacing.xs },
   avatarPlaceholder: { width: 38, height: 38, borderRadius: radii.full, backgroundColor: colors.primaryLight, alignItems: 'center', justifyContent: 'center' },
-  avatarLetter: { ...typography.h3, color: colors.primary, fontWeight: '700' },
-  driverName: { ...typography.bodyLarge, fontWeight: '700', color: colors.text },
-  driverDept: { ...typography.caption, color: colors.textSecondary },
+  avatarLetter: { ...typography.h3, lineHeight: 24, includeFontPadding: false, color: colors.primary, fontWeight: '700' },
+  driverName: { ...typography.bodyLarge, lineHeight: 22, paddingVertical: 1, includeFontPadding: false, fontWeight: '700', color: colors.text },
+  driverDept: { ...typography.caption, lineHeight: 16, paddingVertical: 1, includeFontPadding: false, color: colors.textSecondary },
   recurringBadge: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: radii.full, backgroundColor: 'rgba(168, 85, 247, 0.2)', borderWidth: 1, borderColor: '#A855F7' },
   recurringBadgeText: { fontSize: 10, color: '#C084FC', fontWeight: '700' },
   genderBadgeCompact: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: radii.full, backgroundColor: 'rgba(192, 132, 252, 0.15)', borderWidth: 1, borderColor: '#C084FC' },
   genderBadgeCompactText: { fontSize: 10, color: '#C084FC', fontWeight: '700' },
   fareChip: { alignItems: 'flex-end', paddingVertical: 4, paddingHorizontal: spacing.sm, borderRadius: radii.sm, backgroundColor: 'rgba(99, 102, 241, 0.12)' },
-  fareText: { ...typography.bodySmall, color: colors.primary, fontWeight: '700' },
-  splitSubtext: { fontSize: 10, color: colors.accent, fontWeight: '600' },
+  fareText: { ...typography.bodySmall, lineHeight: 18, paddingVertical: 1, includeFontPadding: false, color: colors.primary, fontWeight: '700' },
+  splitSubtext: { fontSize: 10, lineHeight: 14, includeFontPadding: false, color: colors.accent, fontWeight: '600' },
   cardFooter: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginVertical: spacing.sm },
   footerInfoItem: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  footerInfoText: { ...typography.caption, color: colors.textSecondary, fontWeight: '500' },
+  footerInfoText: { ...typography.caption, lineHeight: 16, includeFontPadding: false, color: colors.textSecondary, fontWeight: '500' },
   cardBtn: { minHeight: 40, paddingVertical: spacing.xs },
-  mapContainer: { flex: 1, position: 'relative', minHeight: 360 },
+  mapContainer: { flex: 1, position: 'relative', minHeight: Math.max(400, Math.round(Dimensions.get('window').height * 0.62)), borderRadius: 16, overflow: 'hidden', backgroundColor: '#E2E8F0' },
   mapStatusBadge: { position: 'absolute', top: 12, left: 12, flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: 'rgba(255,255,255,0.92)', paddingHorizontal: 12, paddingVertical: 6, borderRadius: radii.full, borderWidth: 1, borderColor: '#E2E8F0', zIndex: 25 },
   mapStatusText: { fontSize: 12, fontWeight: '700', color: '#0F172A' },
   markerBubble: { width: 34, height: 34, borderRadius: 17, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: '#FFFFFF', elevation: 4 },

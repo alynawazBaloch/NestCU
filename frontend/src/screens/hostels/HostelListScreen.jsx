@@ -12,8 +12,15 @@ import {
   Image
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import MapView, { Marker, PROVIDER_DEFAULT } from '../../components/maps/AppMapView';
+import MapView, { Marker } from '../../components/maps/AppMapView';
+import { PROVIDER_GOOGLE } from 'react-native-maps';
 import MapErrorBoundary from '../../components/maps/MapErrorBoundary';
+import {
+  CAMPUS_DEFAULT_COORDS,
+  CAMPUS_DEFAULT_REGION,
+  getSafeCurrentPosition,
+  isValidCoordPair,
+} from '../../utils/locationHelper';
 import Animated, { FadeInRight, FadeInUp, FadeOutDown } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';
 import { colors, typography, spacing, radii, shadows } from '../../theme';
@@ -26,7 +33,8 @@ import AnimatedButton from '../../components/animated/AnimatedButton';
 import AnimatedInput from '../../components/animated/AnimatedInput';
 import Toast from '../../components/animated/Toast';
 
-const CUI_COORDS = { latitude: 33.7660, longitude: 72.3600 };
+const CUI_COORDS = { latitude: CAMPUS_DEFAULT_COORDS.latitude, longitude: CAMPUS_DEFAULT_COORDS.longitude };
+const { height: SCREEN_HEIGHT } = Dimensions.get('window');
 
 export default function HostelListScreen({ navigation }) {
   const toastRef = useRef(null);
@@ -37,9 +45,46 @@ export default function HostelListScreen({ navigation }) {
   const [hostels, setHostels] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [hasLocationPermission, setHasLocationPermission] = useState(false);
+  const [mapRegion, setMapRegion] = useState(CAMPUS_DEFAULT_REGION);
 
   // Selected Pin for Map View Preview
   const [selectedHostelPin, setSelectedHostelPin] = useState(null);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const res = await getSafeCurrentPosition({
+        onLastKnownPosition: (lastCoords) => {
+          if (!active) return;
+          const next = {
+            latitude: lastCoords.latitude,
+            longitude: lastCoords.longitude,
+            latitudeDelta: 0.02,
+            longitudeDelta: 0.02,
+          };
+          setHasLocationPermission(true);
+          setMapRegion(next);
+          mapRef.current?.animateToRegion?.(next, 400);
+        },
+      });
+      if (!active) return;
+      setHasLocationPermission(Boolean(res.granted));
+      if (!res.isFallback && isValidCoordPair(res.coords?.latitude, res.coords?.longitude)) {
+        const next = {
+          latitude: res.coords.latitude,
+          longitude: res.coords.longitude,
+          latitudeDelta: 0.02,
+          longitudeDelta: 0.02,
+        };
+        setMapRegion(next);
+        mapRef.current?.animateToRegion?.(next, 500);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Filters & Search
   const [searchQuery, setSearchQuery] = useState('');
@@ -235,14 +280,13 @@ export default function HostelListScreen({ navigation }) {
           <MapErrorBoundary fallbackTitle="Hostels Map Unavailable" fallbackCoords={CUI_COORDS}>
             <MapView
               ref={mapRef}
-              provider={PROVIDER_DEFAULT}
-              style={styles.map}
-              initialRegion={{
-                latitude: CUI_COORDS.latitude,
-                longitude: CUI_COORDS.longitude,
-                latitudeDelta: 0.04,
-                longitudeDelta: 0.04
-              }}
+              provider={PROVIDER_GOOGLE}
+              style={StyleSheet.absoluteFillObject}
+              initialRegion={CAMPUS_DEFAULT_REGION}
+              region={mapRegion}
+              showsUserLocation={hasLocationPermission}
+              showsMyLocationButton={hasLocationPermission}
+              onRegionChangeComplete={(r) => setMapRegion(r)}
               onPress={() => setSelectedHostelPin(null)}
             >
               {/* Campus Landmark Marker */}
@@ -254,7 +298,7 @@ export default function HostelListScreen({ navigation }) {
 
               {/* Hostel Markers */}
               {hostels.map((item) => {
-                const coords = item.coordinates && item.coordinates.lat && item.coordinates.lng
+                const coords = isValidCoordPair(item.coordinates?.lat, item.coordinates?.lng)
                   ? { latitude: item.coordinates.lat, longitude: item.coordinates.lng }
                   : null;
                 if (!coords) return null;
@@ -604,8 +648,8 @@ const styles = StyleSheet.create({
   },
   clearFiltersBtnText: { ...typography.caption, color: colors.danger, fontWeight: '700' },
 
-  mapContainer: { flex: 1, position: 'relative' },
-  map: { width: '100%', height: '100%' },
+  mapContainer: { flex: 1, minHeight: Math.max(400, Math.round(SCREEN_HEIGHT * 0.62)), position: 'relative', borderRadius: 16, overflow: 'hidden', backgroundColor: '#E2E8F0' },
+  map: { ...StyleSheet.absoluteFillObject },
   campusMarker: {
     width: 32,
     height: 32,

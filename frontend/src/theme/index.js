@@ -24,19 +24,19 @@ export const colors = {
   // Default surface and layout tokens
   background: '#F8FAFC',
   backgroundAlt: '#EEF2FF',
-  surface: 'rgba(255,255,255,0.75)',
-  surfaceAlt: 'rgba(255,255,255,0.90)',
-  border: 'rgba(226,232,240,0.8)',
+  surface: '#FFFFFF',
+  surfaceAlt: '#F8FAFC',
+  border: '#E2E8F0',
   borderFocus: '#2563EB',
-  card: 'rgba(255,255,255,0.75)',
+  card: '#FFFFFF',
   white: '#FFFFFF',
-  inputBg: 'rgba(255,255,255,0.75)',
+  inputBg: '#FFFFFF',
 
-  // Glass surface tokens — used instead of `surface`/`border`
-  glassLight: 'rgba(255,255,255,0.55)',      // fill for light-mode glass cards
-  glassLightBorder: 'rgba(255,255,255,0.35)',
-  glassDark: 'rgba(30,41,59,0.45)',          // fill for dark-mode glass cards
-  glassDarkBorder: 'rgba(255,255,255,0.08)',
+  // Glass surface tokens — crisp contrast on light and dark backgrounds
+  glassLight: '#FFFFFF',
+  glassLightBorder: '#E2E8F0',
+  glassDark: 'rgba(30,41,59,0.85)',
+  glassDarkBorder: 'rgba(255,255,255,0.14)',
 
   // Dark pill button & action colors matching modern reference
   darkButton: '#181A1F',
@@ -67,26 +67,25 @@ export const colors = {
 };
 
 export const typography = {
-  h1: { fontSize: 28, lineHeight: 36, fontWeight: '700', fontFamily: 'Inter-Bold', letterSpacing: -0.6 },
-  h2: { fontSize: 22, lineHeight: 28, fontWeight: '600', fontFamily: 'Inter-SemiBold', letterSpacing: -0.4 },
-  h3: { fontSize: 18, lineHeight: 24, fontWeight: '600', fontFamily: 'Inter-SemiBold', letterSpacing: -0.2 },
-  subtitle: { fontSize: 16, lineHeight: 22, fontWeight: '600', fontFamily: 'Inter-Medium' },
-  bodyLarge: { fontSize: 16, lineHeight: 22, fontFamily: 'Inter-Regular' },
-  body: { fontSize: 14, lineHeight: 20, fontFamily: 'Inter-Regular' },
-  bodySmall: { fontSize: 12, lineHeight: 16, fontFamily: 'Inter-Regular', color: '#64748B' },
-  caption: { fontSize: 11, lineHeight: 14, fontFamily: 'Inter-Regular', color: '#94A3B8' },
-  label: { fontSize: 11, lineHeight: 14, fontWeight: '600', fontFamily: 'Inter-Medium', letterSpacing: 0.6, textTransform: 'uppercase' },
-  code: { fontSize: 13, lineHeight: 18, fontFamily: 'JetBrainsMono-Regular' },
+  h1: { fontSize: 28, lineHeight: 38, fontWeight: '700', fontFamily: 'Inter-Bold', letterSpacing: -0.6, includeFontPadding: false },
+  h2: { fontSize: 22, lineHeight: 30, fontWeight: '600', fontFamily: 'Inter-SemiBold', letterSpacing: -0.4, includeFontPadding: false },
+  h3: { fontSize: 18, lineHeight: 25, fontWeight: '600', fontFamily: 'Inter-SemiBold', letterSpacing: -0.2, includeFontPadding: false },
+  subtitle: { fontSize: 16, lineHeight: 22, fontWeight: '600', fontFamily: 'Inter-Medium', includeFontPadding: false },
+  bodyLarge: { fontSize: 16, lineHeight: 22, fontFamily: 'Inter-Regular', includeFontPadding: false },
+  body: { fontSize: 14, lineHeight: 20, fontFamily: 'Inter-Regular', includeFontPadding: false },
+  bodySmall: { fontSize: 12, lineHeight: 17, fontFamily: 'Inter-Regular', color: '#64748B', includeFontPadding: false },
+  caption: { fontSize: 11, lineHeight: 16, fontFamily: 'Inter-Regular', color: '#94A3B8', includeFontPadding: false },
+  label: { fontSize: 11, lineHeight: 16, fontWeight: '600', fontFamily: 'Inter-Medium', letterSpacing: 0.6, textTransform: 'uppercase', includeFontPadding: false },
+  code: { fontSize: 13, lineHeight: 19, fontFamily: 'JetBrainsMono-Regular', includeFontPadding: false },
 };
 
 // Spacing scale nudged up slightly — glass minimalism needs more breathing room
 export const spacing = { xs:4, sm:8, md:14, base:18, lg:24, xl:28, xxl:36, xxxl:52 };
 export const radii = { sm:10, md:16, lg:20, xl:28, full:9999 }; // rounder than the original flat spec
 
-// Maintaining empty shadows object for compatibility, as shadow is replaced by border in glass
 export const shadows = {
-  card: { shadowColor: 'transparent', shadowOffset: { width: 0, height: 0 }, shadowOpacity: 0, shadowRadius: 0, elevation: 0 },
-  elevated: { shadowColor: 'transparent', shadowOffset: { width: 0, height: 0 }, shadowOpacity: 0, shadowRadius: 0, elevation: 0 },
+  card: { shadowColor: '#0F172A', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.06, shadowRadius: 8, elevation: 2 },
+  elevated: { shadowColor: '#0F172A', shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.12, shadowRadius: 14, elevation: 5 },
 };
 
 // Theme helper to retrieve current theme values based on dark mode status

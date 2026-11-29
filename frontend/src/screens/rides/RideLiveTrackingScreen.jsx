@@ -28,10 +28,18 @@ import Animated, {
   Easing,
 } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';
-import MapView, { Marker, Polyline, PROVIDER_DEFAULT } from '../../components/maps/AppMapView';
+import MapView, { Marker, Polyline } from '../../components/maps/AppMapView';
+import { PROVIDER_GOOGLE } from 'react-native-maps';
 import MapErrorBoundary from '../../components/maps/MapErrorBoundary';
 import * as Location from 'expo-location';
-import { startSafeLocationWatch } from '../../utils/locationHelper';
+import {
+  CAMPUS_DEFAULT_COORDS,
+  CAMPUS_DEFAULT_REGION,
+  getSafeCurrentPosition,
+  isValidCoordPair,
+  resolveSafeCoords,
+  startSafeLocationWatch,
+} from '../../utils/locationHelper';
 import * as Haptics from 'expo-haptics';
 import { colors, typography, spacing, radii, shadows } from '../../theme';
 import api from '../../utils/api';
@@ -116,6 +124,44 @@ export default function RideLiveTrackingScreen({ route, navigation }) {
   const [isAutoFollowing, setIsAutoFollowing] = useState(true);
   const [isLocationStale, setIsLocationStale] = useState(false);
   const [isSheetExpanded, setIsSheetExpanded] = useState(false);
+  const [hasLocationPermission, setHasLocationPermission] = useState(false);
+  const [mapRegion, setMapRegion] = useState(CAMPUS_DEFAULT_REGION);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const res = await getSafeCurrentPosition({
+        accuracy: Location.Accuracy.Balanced,
+        onLastKnownPosition: (lastCoords) => {
+          if (!active) return;
+          setHasLocationPermission(true);
+          const fastReg = {
+            latitude: lastCoords.latitude,
+            longitude: lastCoords.longitude,
+            latitudeDelta: 0.015,
+            longitudeDelta: 0.015,
+          };
+          setMapRegion(fastReg);
+          mapRef.current?.animateToRegion?.(fastReg, 400);
+        },
+      });
+      if (!active) return;
+      setHasLocationPermission(Boolean(res.granted));
+      if (!res.isFallback && isValidCoordPair(res.coords?.latitude, res.coords?.longitude)) {
+        const gpsReg = {
+          latitude: res.coords.latitude,
+          longitude: res.coords.longitude,
+          latitudeDelta: 0.015,
+          longitudeDelta: 0.015,
+        };
+        setMapRegion(gpsReg);
+        mapRef.current?.animateToRegion?.(gpsReg, 500);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // SOS & Emergency state
   const [isHoldingSos, setIsHoldingSos] = useState(false);
@@ -614,14 +660,32 @@ export default function RideLiveTrackingScreen({ route, navigation }) {
     };
   });
 
-  const fromLat =
-    typeof ride?.from === 'object' && ride?.from?.lat ? ride.from.lat : 33.766;
-  const fromLng =
-    typeof ride?.from === 'object' && ride?.from?.lng ? ride.from.lng : 72.36;
-  const toLat =
-    typeof ride?.to === 'object' && ride?.to?.lat ? ride.to.lat : 33.768;
-  const toLng =
-    typeof ride?.to === 'object' && ride?.to?.lng ? ride.to.lng : 72.365;
+  const safeFrom = resolveSafeCoords(
+    typeof ride?.from === 'object' ? ride?.from?.lat : null,
+    typeof ride?.from === 'object' ? ride?.from?.lng : null,
+    CAMPUS_DEFAULT_COORDS
+  );
+  const safeTo = resolveSafeCoords(
+    typeof ride?.to === 'object' ? ride?.to?.lat : null,
+    typeof ride?.to === 'object' ? ride?.to?.lng : null,
+    CAMPUS_DEFAULT_COORDS
+  );
+  const fromLat = safeFrom.latitude;
+  const fromLng = safeFrom.longitude;
+  const toLat = safeTo.latitude;
+  const toLng = safeTo.longitude;
+
+  const activeRegion = isValidCoordPair(
+    driverLiveLocation?.latitude ?? mapRegion?.latitude,
+    driverLiveLocation?.longitude ?? mapRegion?.longitude
+  )
+    ? {
+        latitude: driverLiveLocation?.latitude ?? mapRegion.latitude,
+        longitude: driverLiveLocation?.longitude ?? mapRegion.longitude,
+        latitudeDelta: mapRegion?.latitudeDelta || 0.015,
+        longitudeDelta: mapRegion?.longitudeDelta || 0.015,
+      }
+    : CAMPUS_DEFAULT_REGION;
 
   const confirmedPassengers =
     ride?.passengers?.filter((p) => p.status === 'confirmed') || [];
@@ -630,35 +694,50 @@ export default function RideLiveTrackingScreen({ route, navigation }) {
     <View style={styles.container}>
       <StatusBar translucent backgroundColor="transparent" barStyle="light-content" />
 
-      {/* Edge-to-Edge MapView */}
-      <MapErrorBoundary
-        fallbackTitle="Live Navigation Map Unavailable"
-        fallbackCoords={{ latitude: fromLat, longitude: fromLng }}
-        style={StyleSheet.absoluteFillObject}
-      >
-        <MapView
-          ref={mapRef}
+      {/* Edge-to-Edge MapView inside explicit-height parent */}
+      <View style={styles.mapContainer}>
+        <MapErrorBoundary
+          fallbackTitle="Live Navigation Map Unavailable"
+          fallbackCoords={{ latitude: fromLat, longitude: fromLng }}
           style={StyleSheet.absoluteFillObject}
-          provider={PROVIDER_DEFAULT}
-          initialRegion={{
-            latitude: driverLiveLocation ? driverLiveLocation.latitude : fromLat,
-            longitude: driverLiveLocation ? driverLiveLocation.longitude : fromLng,
-            latitudeDelta: 0.035,
-            longitudeDelta: 0.035,
-          }}
-          onTouchStart={() => setIsAutoFollowing(false)}
-          onPanDrag={() => setIsAutoFollowing(false)}
         >
-          {/* Destination Pin */}
-          <Marker
-            coordinate={{ latitude: toLat, longitude: toLng }}
-            title="Destination"
-            description={typeof ride?.to === 'object' ? ride.to.address : String(ride?.to || '')}
+          <MapView
+            ref={mapRef}
+            style={StyleSheet.absoluteFillObject}
+            provider={PROVIDER_GOOGLE}
+            initialRegion={CAMPUS_DEFAULT_REGION}
+            region={activeRegion}
+            showsUserLocation={hasLocationPermission}
+            showsMyLocationButton={hasLocationPermission}
+            onRegionChangeComplete={(r) => {
+              if (isValidCoordPair(r?.latitude, r?.longitude)) {
+                setMapRegion(r);
+              }
+            }}
+            onTouchStart={() => setIsAutoFollowing(false)}
+            onPanDrag={() => setIsAutoFollowing(false)}
           >
-            <View style={styles.destinationPin}>
-              <Feather name="flag" size={16} color="#FFFFFF" />
-            </View>
-          </Marker>
+            {/* Origin / Pickup Pin */}
+            <Marker
+              coordinate={{ latitude: fromLat, longitude: fromLng }}
+              title="Pickup"
+              description={typeof ride?.from === 'object' ? ride.from.address : String(ride?.from || CAMPUS_DEFAULT_COORDS.address)}
+            >
+              <View style={[styles.destinationPin, { backgroundColor: colors.accent }]}>
+                <Feather name="map-pin" size={16} color="#FFFFFF" />
+              </View>
+            </Marker>
+
+            {/* Destination Pin */}
+            <Marker
+              coordinate={{ latitude: toLat, longitude: toLng }}
+              title="Destination"
+              description={typeof ride?.to === 'object' ? ride.to.address : String(ride?.to || CAMPUS_DEFAULT_COORDS.address)}
+            >
+              <View style={styles.destinationPin}>
+                <Feather name="flag" size={16} color="#FFFFFF" />
+              </View>
+            </Marker>
 
           {/* Animated Live Moving Car Marker */}
           {driverLiveLocation && (
@@ -682,21 +761,22 @@ export default function RideLiveTrackingScreen({ route, navigation }) {
           )}
 
           {/* Polyline Route */}
-          <Polyline
-            coordinates={[
-              driverLiveLocation
-                ? {
-                    latitude: driverLiveLocation.latitude,
-                    longitude: driverLiveLocation.longitude,
-                  }
-                : { latitude: fromLat, longitude: fromLng },
-              { latitude: toLat, longitude: toLng },
-            ]}
-            strokeColor={colors.primary}
-            strokeWidth={5}
-          />
-        </MapView>
-      </MapErrorBoundary>
+            <Polyline
+              coordinates={[
+                driverLiveLocation
+                  ? {
+                      latitude: driverLiveLocation.latitude,
+                      longitude: driverLiveLocation.longitude,
+                    }
+                  : { latitude: fromLat, longitude: fromLng },
+                { latitude: toLat, longitude: toLng },
+              ]}
+              strokeColor={colors.primary}
+              strokeWidth={5}
+            />
+          </MapView>
+        </MapErrorBoundary>
+      </View>
 
       {/* Floating Minimize/Back Glass Button (Top-Left) */}
       <View style={[styles.topControls, { top: insets.top + spacing.sm }]}>
@@ -986,6 +1066,12 @@ export default function RideLiveTrackingScreen({ route, navigation }) {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
+    backgroundColor: '#0F172A',
+  },
+  mapContainer: {
+    width: '100%',
+    height: SCREEN_HEIGHT,
+    position: 'relative',
     backgroundColor: '#0F172A',
   },
   destinationPin: {

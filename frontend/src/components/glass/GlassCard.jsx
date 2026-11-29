@@ -4,39 +4,48 @@ import { StyleSheet, View } from 'react-native';
 import { colors, radii } from '../../theme';
 import { useAuthStore } from '../../store/authStore';
 
-export function GlassCard({ children, style, intensity = 40, radius = radii.lg }) {
+export function GlassCard({ children, style, intensity = 30, radius = radii.md }) {
   const { isDark } = useAuthStore();
+  const flattened = StyleSheet.flatten(style) || {};
+  const resolvedRadius = flattened.borderRadius ?? radius;
+
   return (
-    <View style={[styles.wrap, { borderRadius: radius }, style]}>
-      {/* Decorative BlurView layer MUST have pointerEvents="none" so touches pass to interactive children */}
-      <BlurView
-        intensity={intensity}
-        tint={isDark ? 'dark' : 'light'}
+    <View
+      style={[
+        {
+          borderRadius: resolvedRadius,
+          borderWidth: 1,
+          borderColor: isDark ? colors.glassDarkBorder : '#E2E8F0',
+          backgroundColor: isDark ? colors.glassDark : '#FFFFFF',
+          shadowColor: isDark ? 'transparent' : '#0F172A',
+          shadowOffset: { width: 0, height: 2 },
+          shadowOpacity: isDark ? 0 : 0.06,
+          shadowRadius: 8,
+          elevation: isDark ? 0 : 2,
+        },
+        style,
+      ]}
+    >
+      {/* Decorative BlurView clipped cleanly inside its own absolute layer so child text is never clipped */}
+      <View
         pointerEvents="none"
         style={[
           StyleSheet.absoluteFill,
           {
-            borderRadius: radius,
-            backgroundColor: isDark ? colors.glassDark : colors.glassLight,
+            borderRadius: resolvedRadius,
+            overflow: 'hidden',
           },
         ]}
-      />
-      <View
-        style={{
-          borderRadius: radius,
-          borderWidth: 1,
-          borderColor: isDark ? colors.glassDarkBorder : colors.glassLightBorder,
-          overflow: 'hidden',
-        }}
       >
-        {children}
+        <BlurView
+          intensity={isDark ? intensity : 12}
+          tint={isDark ? 'dark' : 'light'}
+          style={StyleSheet.absoluteFill}
+        />
       </View>
+      {children}
     </View>
   );
 }
-
-const styles = StyleSheet.create({
-  wrap: { overflow: 'hidden' },
-});
 
 export default GlassCard;

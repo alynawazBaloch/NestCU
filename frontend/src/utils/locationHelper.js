@@ -8,17 +8,48 @@ export const CAMPUS_DEFAULT_COORDS = {
   address: 'COMSATS University Islamabad, Attock Campus',
 };
 
+export const CAMPUS_DEFAULT_REGION = {
+  latitude: CAMPUS_DEFAULT_COORDS.latitude,
+  longitude: CAMPUS_DEFAULT_COORDS.longitude,
+  latitudeDelta: 0.015,
+  longitudeDelta: 0.015,
+};
+
+export function isValidCoordPair(lat, lng) {
+  return (
+    typeof lat === 'number' &&
+    typeof lng === 'number' &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat !== 0 &&
+    lng !== 0
+  );
+}
+
+export function resolveSafeCoords(lat, lng, fallback = CAMPUS_DEFAULT_COORDS) {
+  if (isValidCoordPair(lat, lng)) {
+    return { latitude: lat, longitude: lng };
+  }
+  return { latitude: fallback.latitude, longitude: fallback.longitude };
+}
+
 /**
- * Safely requests foreground permission and fetches current GPS coordinates,
- * falling back to COMSATS Attock coordinates on permission denial, disabled GPS, or timeout.
+ * Safely requests foreground permission, returns lastKnownPosition immediately via callback
+ * for instant map centering, and fetches current GPS coordinates with Balanced accuracy.
+ * Falls back to COMSATS Attock coordinates on permission denial, disabled GPS, or timeout.
  */
 export async function getSafeCurrentPosition({
   accuracy = Location.Accuracy.Balanced,
   timeoutMs = 8000,
+  onLastKnownPosition,
 } = {}) {
+  let granted = false;
+  let lastKnownCoords = null;
+
   try {
     const permRes = await Location.requestForegroundPermissionsAsync();
-    if (permRes?.status !== 'granted') {
+    granted = permRes?.status === 'granted';
+    if (!granted) {
       return {
         granted: false,
         coords: {
@@ -27,6 +58,18 @@ export async function getSafeCurrentPosition({
         },
         isFallback: true,
       };
+    }
+
+    try {
+      const lastKnown = await Location.getLastKnownPositionAsync();
+      const lastLat = lastKnown?.coords?.latitude;
+      const lastLng = lastKnown?.coords?.longitude;
+      if (isValidCoordPair(lastLat, lastLng)) {
+        lastKnownCoords = { latitude: lastLat, longitude: lastLng };
+        onLastKnownPosition?.(lastKnownCoords);
+      }
+    } catch (lastErr) {
+      console.warn('getLastKnownPositionAsync skipped:', lastErr?.message || lastErr);
     }
 
     const timeoutPromise = new Promise((_, reject) =>
@@ -39,7 +82,7 @@ export async function getSafeCurrentPosition({
 
     const lat = loc?.coords?.latitude;
     const lng = loc?.coords?.longitude;
-    if (typeof lat === 'number' && typeof lng === 'number') {
+    if (isValidCoordPair(lat, lng)) {
       return {
         granted: true,
         coords: { latitude: lat, longitude: lng },
@@ -47,16 +90,16 @@ export async function getSafeCurrentPosition({
       };
     }
   } catch (err) {
-    console.warn('getSafeCurrentPosition fallback to campus coords:', err?.message || err);
+    console.warn('getSafeCurrentPosition fallback:', err?.message || err);
   }
 
   return {
-    granted: false,
-    coords: {
+    granted,
+    coords: lastKnownCoords || {
       latitude: CAMPUS_DEFAULT_COORDS.latitude,
       longitude: CAMPUS_DEFAULT_COORDS.longitude,
     },
-    isFallback: true,
+    isFallback: !lastKnownCoords,
   };
 }
 

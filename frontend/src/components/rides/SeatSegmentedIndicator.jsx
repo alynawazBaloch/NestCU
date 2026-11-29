@@ -51,24 +51,33 @@ export default function SeatSegmentedIndicator({ total = 4, available = 2, size 
 const styles = StyleSheet.create({
   container: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: spacing.xs,
+    paddingVertical: 2,
   },
   dotsRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
+    paddingVertical: 2,
   },
   dot: {
     marginHorizontal: 1,
   },
   label: {
     ...typography.caption,
+    fontSize: 12,
+    lineHeight: 18,
+    paddingVertical: 2,
+    includeFontPadding: false,
     color: colors.textSecondary,
     marginLeft: 4,
     fontWeight: '600',
   },
   labelSmall: {
-    fontSize: 11,
+    fontSize: 12,
+    lineHeight: 18,
   }
 });

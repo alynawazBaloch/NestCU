@@ -53,12 +53,12 @@ const styles = StyleSheet.create({
   container: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(15, 23, 42, 0.45)',
+    backgroundColor: '#F8FAFC',
     borderRadius: radii.md,
     paddingVertical: spacing.sm,
     paddingHorizontal: spacing.md,
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.07)',
+    borderColor: '#E2E8F0',
     marginVertical: spacing.xs,
   },
   graphicColumn: {
@@ -75,7 +75,7 @@ const styles = StyleSheet.create({
   dashedLine: {
     width: 1.5,
     height: 16,
-    backgroundColor: 'rgba(255, 255, 255, 0.2)',
+    backgroundColor: 'rgba(100, 116, 139, 0.35)',
     marginVertical: 2,
   },
   textColumn: {
@@ -89,14 +89,17 @@ const styles = StyleSheet.create({
   },
   locationLabel: {
     ...typography.bodySmall,
+    lineHeight: 18,
+    paddingVertical: 1,
+    includeFontPadding: false,
     color: colors.textSecondary,
-    fontWeight: '500',
+    fontWeight: '600',
   },
   directionPill: {
     width: 26,
     height: 26,
     borderRadius: 13,
-    backgroundColor: 'rgba(99, 102, 241, 0.15)',
+    backgroundColor: 'rgba(37, 99, 235, 0.12)',
     alignItems: 'center',
     justifyContent: 'center',
     marginLeft: spacing.xs,

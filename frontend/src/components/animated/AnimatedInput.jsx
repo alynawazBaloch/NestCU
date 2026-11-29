@@ -38,7 +38,7 @@ export default function AnimatedInput({
   const inputStyle = useAnimatedStyle(() => {
     const borderColor = error 
       ? colors.danger 
-      : withTiming(focused ? colors.primary : (isDark ? colors.glassDarkBorder : colors.glassLightBorder));
+      : withTiming(focused ? colors.primary : (isDark ? colors.glassDarkBorder : '#CBD5E1'));
     return {
       borderColor,
     };
@@ -76,7 +76,8 @@ export default function AnimatedInput({
     <View style={[styles.container, style]}>
       <Animated.View style={[
         styles.inputWrapper, 
-        { backgroundColor: isDark ? 'rgba(30, 41, 59, 0.85)' : 'rgba(255, 255, 255, 0.95)' },
+        props.multiline && styles.inputWrapperMultiline,
+        { backgroundColor: isDark ? 'rgba(30, 41, 59, 0.85)' : '#FFFFFF' },
         inputStyle
       ]}>
         {/* Floating Label Container MUST have pointerEvents="none" so taps hit TextInput directly */}
@@ -95,6 +96,7 @@ export default function AnimatedInput({
           placeholderTextColor={isDark ? '#94A3B8' : '#64748B'}
           style={[
             styles.input, 
+            props.multiline && styles.inputMultiline,
             { color: isDark ? '#F8FAFC' : '#0F172A' }
           ]}
           {...props}
@@ -110,29 +112,48 @@ const styles = StyleSheet.create({
     marginBottom: spacing.base,
   },
   inputWrapper: {
-    borderWidth: 1.5,
+    borderWidth: 1,
     borderRadius: radii.md,
-    height: 56,
+    minHeight: 56,
     paddingHorizontal: spacing.base,
     justifyContent: 'center',
     position: 'relative',
+  },
+  inputWrapperMultiline: {
+    minHeight: 112,
+    paddingTop: 18,
+    paddingBottom: 10,
+    justifyContent: 'flex-start',
   },
   label: {
     position: 'absolute',
     left: spacing.base,
     top: 17,
     ...typography.body,
+    lineHeight: 20,
+    includeFontPadding: false,
     paddingHorizontal: 4,
+    paddingVertical: 1,
     zIndex: 1,
   },
   input: {
-    height: '100%',
+    minHeight: 44,
     ...typography.bodyLarge,
-    paddingTop: 10,
+    lineHeight: 22,
+    includeFontPadding: false,
+    paddingTop: 12,
+    paddingBottom: 4,
     fontWeight: '500',
+  },
+  inputMultiline: {
+    minHeight: 84,
+    paddingTop: 4,
+    textAlignVertical: 'top',
   },
   errorText: {
     ...typography.bodySmall,
+    lineHeight: 18,
+    includeFontPadding: false,
     color: colors.danger,
     marginTop: spacing.xs,
     marginLeft: spacing.xs,

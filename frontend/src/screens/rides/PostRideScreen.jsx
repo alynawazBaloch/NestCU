@@ -15,6 +15,17 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import Animated, { FadeInDown, FadeOutUp } from 'react-native-reanimated';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Feather } from '@expo/vector-icons';
+import * as Location from 'expo-location';
+import { PROVIDER_GOOGLE } from 'react-native-maps';
+import MapView, { Marker, Polyline } from '../../components/maps/AppMapView';
+import MapErrorBoundary from '../../components/maps/MapErrorBoundary';
+import {
+  CAMPUS_DEFAULT_COORDS,
+  CAMPUS_DEFAULT_REGION,
+  getSafeCurrentPosition,
+  isValidCoordPair,
+  resolveSafeCoords,
+} from '../../utils/locationHelper';
 import { colors, typography, spacing, radii, shadows } from '../../theme';
 import AnimatedInput from '../../components/animated/AnimatedInput';
 import AnimatedButton from '../../components/animated/AnimatedButton';
@@ -38,12 +49,15 @@ const COMMON_COLORS = ['White', 'Silver', 'Black', 'Grey', 'Blue', 'Red', 'Other
 
 export default function PostRideScreen({ navigation }) {
   const toastRef = useRef(null);
+  const mapRef = useRef(null);
   const { user, setUser } = useAuthStore();
 
   const [from, setFrom] = useState(null); // { address, lat, lng }
   const [to, setTo] = useState(null);     // { address, lat, lng }
   const [showFromPicker, setShowFromPicker] = useState(false);
   const [showToPicker, setShowToPicker] = useState(false);
+  const [hasLocationPermission, setHasLocationPermission] = useState(false);
+  const [mapRegion, setMapRegion] = useState(CAMPUS_DEFAULT_REGION);
 
   const [date, setDate] = useState('');
   const [time, setTime] = useState('');
@@ -79,6 +93,43 @@ export default function PostRideScreen({ navigation }) {
   const [fareError, setFareError] = useState('');
   const [vehicleModelError, setVehicleModelError] = useState('');
   const [plateNumberError, setPlateNumberError] = useState('');
+
+  // Request foreground permission & center route preview map safely
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const res = await getSafeCurrentPosition({
+        accuracy: Location.Accuracy.Balanced,
+        onLastKnownPosition: (lastCoords) => {
+          if (!active) return;
+          setHasLocationPermission(true);
+          const fastReg = {
+            latitude: lastCoords.latitude,
+            longitude: lastCoords.longitude,
+            latitudeDelta: 0.015,
+            longitudeDelta: 0.015,
+          };
+          setMapRegion(fastReg);
+          mapRef.current?.animateToRegion?.(fastReg, 400);
+        },
+      });
+      if (!active) return;
+      setHasLocationPermission(Boolean(res.granted));
+      if (!res.isFallback && isValidCoordPair(res.coords?.latitude, res.coords?.longitude)) {
+        const gpsReg = {
+          latitude: res.coords.latitude,
+          longitude: res.coords.longitude,
+          latitudeDelta: 0.015,
+          longitudeDelta: 0.015,
+        };
+        setMapRegion(gpsReg);
+        mapRef.current?.animateToRegion?.(gpsReg, 500);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Load frequent routes from AsyncStorage
   useEffect(() => {
@@ -328,6 +379,56 @@ export default function PostRideScreen({ navigation }) {
               </View>
               {toError ? <Text style={styles.errorText}>{toError}</Text> : null}
             </TouchableOpacity>
+
+            {/* Route Map Preview */}
+            {(() => {
+              const pickupCoords = resolveSafeCoords(from?.lat, from?.lng, CAMPUS_DEFAULT_COORDS);
+              const destCoords = resolveSafeCoords(to?.lat, to?.lng, CAMPUS_DEFAULT_COORDS);
+              const activeRegion = isValidCoordPair(mapRegion?.latitude, mapRegion?.longitude)
+                ? mapRegion
+                : CAMPUS_DEFAULT_REGION;
+              const hasCustomPickup = isValidCoordPair(from?.lat, from?.lng);
+              const hasCustomDest = isValidCoordPair(to?.lat, to?.lng);
+
+              return (
+                <View style={styles.routeMapCard}>
+                  <MapErrorBoundary fallbackTitle="Route Preview Unavailable" fallbackCoords={pickupCoords}>
+                    <MapView
+                      ref={mapRef}
+                      style={StyleSheet.absoluteFillObject}
+                      provider={PROVIDER_GOOGLE}
+                      initialRegion={CAMPUS_DEFAULT_REGION}
+                      region={activeRegion}
+                      showsUserLocation={hasLocationPermission}
+                      showsMyLocationButton={hasLocationPermission}
+                      onRegionChangeComplete={(r) => {
+                        if (isValidCoordPair(r?.latitude, r?.longitude)) {
+                          setMapRegion(r);
+                        }
+                      }}
+                    >
+                      <Marker
+                        coordinate={pickupCoords}
+                        title={hasCustomPickup ? 'Pickup' : 'COMSATS Attock Campus'}
+                        description={fromAddressText || CAMPUS_DEFAULT_COORDS.address}
+                      />
+                      <Marker
+                        coordinate={destCoords}
+                        title="Destination"
+                        description={toAddressText || CAMPUS_DEFAULT_COORDS.address}
+                      />
+                      {hasCustomPickup && hasCustomDest ? (
+                        <Polyline
+                          coordinates={[pickupCoords, destCoords]}
+                          strokeColor={colors.primary}
+                          strokeWidth={4}
+                        />
+                      ) : null}
+                    </MapView>
+                  </MapErrorBoundary>
+                </View>
+              );
+            })()}
 
             {/* Interactive Date & Time Pickers */}
             <View style={styles.row}>
@@ -626,7 +727,19 @@ export default function PostRideScreen({ navigation }) {
         onClose={() => setShowFromPicker(false)}
         title="Select Departure Location"
         initialLocation={from}
-        onSelectLocation={(loc) => setFrom(loc)}
+        onSelectLocation={(loc) => {
+          setFrom(loc);
+          if (isValidCoordPair(loc?.lat, loc?.lng)) {
+            const nextReg = {
+              latitude: loc.lat,
+              longitude: loc.lng,
+              latitudeDelta: 0.015,
+              longitudeDelta: 0.015,
+            };
+            setMapRegion(nextReg);
+            mapRef.current?.animateToRegion?.(nextReg, 450);
+          }
+        }}
       />
 
       <LocationPicker
@@ -634,7 +747,19 @@ export default function PostRideScreen({ navigation }) {
         onClose={() => setShowToPicker(false)}
         title="Select Destination Location"
         initialLocation={to}
-        onSelectLocation={(loc) => setTo(loc)}
+        onSelectLocation={(loc) => {
+          setTo(loc);
+          if (isValidCoordPair(loc?.lat, loc?.lng)) {
+            const nextReg = {
+              latitude: loc.lat,
+              longitude: loc.lng,
+              latitudeDelta: 0.015,
+              longitudeDelta: 0.015,
+            };
+            setMapRegion(nextReg);
+            mapRef.current?.animateToRegion?.(nextReg, 450);
+          }
+        }}
       />
 
       {/* Date Picker Modal */}
@@ -675,32 +800,33 @@ const styles = StyleSheet.create({
   frequentHeader: { ...typography.caption, color: colors.textSecondary, fontWeight: '700', marginBottom: 4 },
   frequentChip: { flexDirection: 'row', alignItems: 'center', paddingVertical: 6, paddingHorizontal: 12, borderRadius: radii.full, backgroundColor: 'rgba(99, 102, 241, 0.15)', borderWidth: 1, borderColor: 'rgba(99, 102, 241, 0.3)' },
   frequentChipText: { ...typography.caption, color: colors.primary, fontWeight: '700', maxWidth: 160 },
-  formCard: { borderRadius: radii.lg, padding: spacing.xl, gap: spacing.sm, backgroundColor: 'rgba(255, 255, 255, 0.95)' },
-  selector: { borderWidth: 1.5, borderColor: colors.border, borderRadius: radii.md, padding: spacing.base, marginBottom: spacing.xs, backgroundColor: 'rgba(241, 245, 249, 0.8)' },
-  selectorLabel: { ...typography.bodySmall, color: colors.textSecondary, marginBottom: 4, fontWeight: '600' },
-  selectorValue: { ...typography.bodyLarge, color: colors.text, fontWeight: '700' },
-  errorText: { ...typography.caption, color: colors.danger, marginTop: 4 },
+  formCard: { borderRadius: 16, padding: spacing.base, gap: spacing.sm, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E2E8F0' },
+  routeMapCard: { height: 220, borderRadius: 16, overflow: 'hidden', borderWidth: 1, borderColor: '#E2E8F0', backgroundColor: '#E2E8F0', marginVertical: spacing.xs, position: 'relative' },
+  selector: { borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 14, paddingVertical: 12, paddingHorizontal: spacing.base, marginBottom: spacing.xs, backgroundColor: '#F8FAFC' },
+  selectorLabel: { ...typography.bodySmall, lineHeight: 18, paddingVertical: 2, includeFontPadding: false, color: colors.textSecondary, marginBottom: 4, fontWeight: '600' },
+  selectorValue: { ...typography.bodyLarge, lineHeight: 22, paddingVertical: 2, includeFontPadding: false, color: colors.text, fontWeight: '700', flex: 1 },
+  errorText: { ...typography.caption, lineHeight: 16, includeFontPadding: false, color: colors.danger, marginTop: 4 },
   row: { flexDirection: 'row', alignItems: 'flex-start', marginVertical: spacing.xs },
-  pickerSelectorBox: { flex: 1, borderWidth: 1.5, borderColor: colors.border, borderRadius: radii.md, padding: spacing.base, minHeight: 64, backgroundColor: 'rgba(241, 245, 249, 0.8)', justifyContent: 'center' },
+  pickerSelectorBox: { flex: 1, borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 14, paddingVertical: 12, paddingHorizontal: spacing.base, minHeight: 72, backgroundColor: '#F8FAFC', justifyContent: 'center' },
   pickerSelectorBoxError: { borderColor: colors.danger },
-  pickerSelectorLabel: { ...typography.caption, color: colors.textSecondary, fontWeight: '700', textTransform: 'uppercase' },
-  pickerSelectorValue: { ...typography.body, color: colors.text, fontWeight: '700' },
-  optionSection: { paddingVertical: spacing.sm, borderTopWidth: 1, borderBottomWidth: 1, borderColor: colors.border, marginVertical: spacing.xs },
+  pickerSelectorLabel: { ...typography.caption, lineHeight: 16, paddingVertical: 2, includeFontPadding: false, color: colors.textSecondary, fontWeight: '700', textTransform: 'uppercase' },
+  pickerSelectorValue: { ...typography.body, lineHeight: 20, paddingVertical: 2, includeFontPadding: false, color: colors.text, fontWeight: '700', flex: 1 },
+  optionSection: { paddingVertical: spacing.sm, borderTopWidth: 1, borderBottomWidth: 1, borderColor: '#E2E8F0', marginVertical: spacing.xs },
   sectionHeaderRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 2 },
-  sectionTitle: { ...typography.bodyLarge, fontWeight: '700', color: colors.text },
-  sectionSub: { ...typography.caption, color: colors.textSecondary, marginBottom: spacing.sm },
+  sectionTitle: { ...typography.bodyLarge, lineHeight: 22, paddingVertical: 2, includeFontPadding: false, fontWeight: '700', color: colors.text },
+  sectionSub: { ...typography.caption, lineHeight: 17, includeFontPadding: false, color: colors.textSecondary, marginBottom: spacing.sm },
   recurringChipsRow: { flexDirection: 'row', gap: spacing.xs },
-  recurringChip: { flex: 1, paddingVertical: 10, borderRadius: radii.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, alignItems: 'center' },
+  recurringChip: { flex: 1, paddingVertical: 10, borderRadius: radii.md, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#F8FAFC', alignItems: 'center' },
   recurringChipActive: { backgroundColor: colors.primary, borderColor: colors.primary },
-  recurringChipText: { ...typography.caption, color: colors.textSecondary, fontWeight: '600' },
+  recurringChipText: { ...typography.caption, lineHeight: 16, paddingVertical: 1, includeFontPadding: false, color: colors.textSecondary, fontWeight: '600' },
   recurringChipTextActive: { color: '#FFF', fontWeight: '700' },
-  stepperContainer: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: spacing.base, borderBottomWidth: 1, borderBottomColor: colors.border },
-  stepperTitle: { ...typography.bodyLarge, color: colors.text, fontWeight: '700' },
-  stepperSub: { ...typography.caption, color: colors.textSecondary },
+  stepperContainer: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: spacing.base, borderBottomWidth: 1, borderBottomColor: '#E2E8F0' },
+  stepperTitle: { ...typography.bodyLarge, lineHeight: 22, paddingVertical: 2, includeFontPadding: false, color: colors.text, fontWeight: '700' },
+  stepperSub: { ...typography.caption, lineHeight: 16, includeFontPadding: false, color: colors.textSecondary },
   stepperControl: { flexDirection: 'row', alignItems: 'center', gap: spacing.base },
-  stepperBtn: { width: 40, height: 40, borderRadius: radii.sm, borderWidth: 1, borderColor: colors.border, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.backgroundAlt },
+  stepperBtn: { width: 40, height: 40, borderRadius: radii.sm, borderWidth: 1, borderColor: '#CBD5E1', alignItems: 'center', justifyContent: 'center', backgroundColor: '#F8FAFC' },
   stepperBtnDisabled: { opacity: 0.35 },
-  stepperCount: { ...typography.h3, fontWeight: '800', color: colors.text, minWidth: 24, textAlign: 'center' },
+  stepperCount: { ...typography.h3, lineHeight: 26, includeFontPadding: false, fontWeight: '800', color: colors.text, minWidth: 24, textAlign: 'center' },
   fareToggleContainer: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: spacing.base },
   splitToggleContainer: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: spacing.base, borderRadius: radii.md, backgroundColor: 'rgba(99, 102, 241, 0.1)', borderWidth: 1, borderColor: 'rgba(99, 102, 241, 0.25)', marginTop: spacing.xs, marginBottom: spacing.sm },
   splitTitle: { ...typography.bodySmall, fontWeight: '700', color: colors.text },

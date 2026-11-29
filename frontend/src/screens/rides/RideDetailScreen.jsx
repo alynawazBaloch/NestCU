@@ -12,10 +12,18 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Animated, { FadeInRight, FadeInDown, useSharedValue, useAnimatedStyle, withTiming, Easing } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';
-import MapView, { Marker, Polyline, PROVIDER_DEFAULT } from '../../components/maps/AppMapView';
+import MapView, { Marker, Polyline } from '../../components/maps/AppMapView';
+import { PROVIDER_GOOGLE } from 'react-native-maps';
 import MapErrorBoundary from '../../components/maps/MapErrorBoundary';
 import * as Location from 'expo-location';
-import { startSafeLocationWatch } from '../../utils/locationHelper';
+import {
+  CAMPUS_DEFAULT_COORDS,
+  CAMPUS_DEFAULT_REGION,
+  getSafeCurrentPosition,
+  isValidCoordPair,
+  resolveSafeCoords,
+  startSafeLocationWatch,
+} from '../../utils/locationHelper';
 import { colors, typography, spacing, radii, shadows } from '../../theme';
 import api from '../../utils/api';
 import { useAuthStore } from '../../store/authStore';
@@ -77,13 +85,54 @@ export default function RideDetailScreen({ route, navigation }) {
   const [isDriver, setIsDriver] = useState(false);
   const [actionLoading, setActionLoading] = useState(false);
 
-  // Real-time tracking states
+  // Real-time tracking & map region states
   const [driverLiveLocation, setDriverLiveLocation] = useState(null);
   const [etaInfo, setEtaInfo] = useState(null);
   const [isLocationStale, setIsLocationStale] = useState(false);
+  const [hasLocationPermission, setHasLocationPermission] = useState(false);
+  const [mapRegion, setMapRegion] = useState(CAMPUS_DEFAULT_REGION);
   const lastLocationUpdateRef = useRef(Date.now());
   const prevCoordsRef = useRef(null);
   const locationWatcherRef = useRef(null);
+
+  // Request foreground permission, center immediately on lastKnownPosition, then refine with GPS
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const res = await getSafeCurrentPosition({
+        accuracy: Location.Accuracy.Balanced,
+        onLastKnownPosition: (lastCoords) => {
+          if (!active) return;
+          setHasLocationPermission(true);
+          if (!ride?.from?.lat) {
+            const fastReg = {
+              latitude: lastCoords.latitude,
+              longitude: lastCoords.longitude,
+              latitudeDelta: 0.015,
+              longitudeDelta: 0.015,
+            };
+            setMapRegion(fastReg);
+            mapRef.current?.animateToRegion?.(fastReg, 400);
+          }
+        },
+      });
+      if (!active) return;
+      setHasLocationPermission(Boolean(res.granted));
+      if (!res.isFallback && isValidCoordPair(res.coords?.latitude, res.coords?.longitude) && !ride?.from?.lat) {
+        const gpsReg = {
+          latitude: res.coords.latitude,
+          longitude: res.coords.longitude,
+          latitudeDelta: 0.015,
+          longitudeDelta: 0.015,
+        };
+        setMapRegion(gpsReg);
+        mapRef.current?.animateToRegion?.(gpsReg, 500);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Animated heading & car rotation
   const carRotation = useSharedValue(0);
@@ -102,6 +151,19 @@ export default function RideDetailScreen({ route, navigation }) {
         return;
       }
       setRide(rideData);
+      const safeFrom = resolveSafeCoords(
+        typeof rideData.from === 'object' ? rideData.from?.lat : null,
+        typeof rideData.from === 'object' ? rideData.from?.lng : null,
+        CAMPUS_DEFAULT_COORDS
+      );
+      const rideRegion = {
+        latitude: safeFrom.latitude,
+        longitude: safeFrom.longitude,
+        latitudeDelta: 0.015,
+        longitudeDelta: 0.015,
+      };
+      setMapRegion(rideRegion);
+      mapRef.current?.animateToRegion?.(rideRegion, 450);
       const currentUserId = (currentUser?._id || currentUser?.id)?.toString();
       const driverId = (rideData.driver?._id || rideData.driver)?.toString();
       setIsDriver(!!currentUserId && currentUserId === driverId);
@@ -546,10 +608,24 @@ export default function RideDetailScreen({ route, navigation }) {
     ? Math.round(ride.fare / Math.max(1, confirmedCount + 1))
     : (ride.fare || null);
 
-  const fromLat = (typeof ride.from === 'object' && ride.from?.lat) ? ride.from.lat : 33.7660;
-  const fromLng = (typeof ride.from === 'object' && ride.from?.lng) ? ride.from.lng : 72.3600;
-  const toLat = (typeof ride.to === 'object' && ride.to?.lat) ? ride.to.lat : 33.7680;
-  const toLng = (typeof ride.to === 'object' && ride.to?.lng) ? ride.to.lng : 72.3650;
+  const safeFrom = resolveSafeCoords(
+    typeof ride.from === 'object' ? ride.from?.lat : null,
+    typeof ride.from === 'object' ? ride.from?.lng : null,
+    CAMPUS_DEFAULT_COORDS
+  );
+  const safeTo = resolveSafeCoords(
+    typeof ride.to === 'object' ? ride.to?.lat : null,
+    typeof ride.to === 'object' ? ride.to?.lng : null,
+    CAMPUS_DEFAULT_COORDS
+  );
+  const fromLat = safeFrom.latitude;
+  const fromLng = safeFrom.longitude;
+  const toLat = safeTo.latitude;
+  const toLng = safeTo.longitude;
+
+  const activeRegion = isValidCoordPair(mapRegion?.latitude, mapRegion?.longitude)
+    ? mapRegion
+    : CAMPUS_DEFAULT_REGION;
 
   return (
     <SafeAreaView style={styles.container}>
@@ -629,13 +705,16 @@ export default function RideDetailScreen({ route, navigation }) {
           >
             <MapView
               ref={mapRef}
-              style={styles.detailMap}
-              provider={PROVIDER_DEFAULT}
-              initialRegion={{
-                latitude: driverLiveLocation ? driverLiveLocation.latitude : fromLat,
-                longitude: driverLiveLocation ? driverLiveLocation.longitude : fromLng,
-                latitudeDelta: 0.045,
-                longitudeDelta: 0.045,
+              style={StyleSheet.absoluteFillObject}
+              provider={PROVIDER_GOOGLE}
+              initialRegion={CAMPUS_DEFAULT_REGION}
+              region={activeRegion}
+              showsUserLocation={hasLocationPermission}
+              showsMyLocationButton={hasLocationPermission}
+              onRegionChangeComplete={(newRegion) => {
+                if (isValidCoordPair(newRegion?.latitude, newRegion?.longitude)) {
+                  setMapRegion(newRegion);
+                }
               }}
             >
               {/* Origin Marker */}
@@ -694,13 +773,17 @@ export default function RideDetailScreen({ route, navigation }) {
           <GlassCard style={styles.etaInfoBar}>
             <View style={styles.etaInfoRow}>
               <View style={styles.etaMetric}>
-                <Feather name="map-pin" size={16} color={colors.primaryLight} />
+                <View style={styles.gridIconWrap}>
+                  <Feather name="map-pin" size={16} color={colors.primary} />
+                </View>
                 <Text style={styles.etaMetricVal}>{etaInfo.formattedDistance}</Text>
                 <Text style={styles.etaMetricLabel}>Remaining</Text>
               </View>
               <View style={styles.etaDivider} />
               <View style={styles.etaMetric}>
-                <Feather name="clock" size={16} color={colors.accent} />
+                <View style={styles.gridIconWrap}>
+                  <Feather name="clock" size={16} color={colors.accent} />
+                </View>
                 <Text style={styles.etaMetricVal}>{etaInfo.formattedEta}</Text>
                 <Text style={styles.etaMetricLabel}>Est. Arrival</Text>
               </View>
@@ -711,12 +794,16 @@ export default function RideDetailScreen({ route, navigation }) {
         {/* Route Details Card */}
         <GlassCard style={styles.routeCard}>
           <View style={styles.routeRow}>
-            <Feather name="map-pin" size={18} color={colors.accent} />
+            <View style={styles.gridIconWrap}>
+              <Feather name="map-pin" size={18} color={colors.accent} />
+            </View>
             <Text style={styles.locationLabel}>From: <Text style={styles.locationVal}>{typeof ride.from === 'object' ? ride.from.address : ride.from}</Text></Text>
           </View>
           <View style={styles.dashedLine} />
           <View style={styles.routeRow}>
-            <Feather name="navigation" size={18} color={colors.primary} />
+            <View style={styles.gridIconWrap}>
+              <Feather name="navigation" size={18} color={colors.primary} />
+            </View>
             <Text style={styles.locationLabel}>To: <Text style={styles.locationVal}>{typeof ride.to === 'object' ? ride.to.address : ride.to}</Text></Text>
           </View>
         </GlassCard>
@@ -724,25 +811,33 @@ export default function RideDetailScreen({ route, navigation }) {
         {/* Info Grid */}
         <View style={styles.grid}>
           <GlassCard style={styles.gridCell}>
-            <Feather name="calendar" size={18} color={colors.primary} />
+            <View style={styles.gridIconWrap}>
+              <Feather name="calendar" size={18} color={colors.primary} />
+            </View>
             <Text style={styles.gridLabel}>Date</Text>
-            <Text style={styles.gridVal}>{new Date(ride.date).toLocaleDateString()}</Text>
+            <Text style={styles.gridVal}>{ride.date ? new Date(ride.date).toLocaleDateString() : 'N/A'}</Text>
           </GlassCard>
 
           <GlassCard style={styles.gridCell}>
-            <Feather name="clock" size={18} color={colors.primary} />
+            <View style={styles.gridIconWrap}>
+              <Feather name="clock" size={18} color={colors.primary} />
+            </View>
             <Text style={styles.gridLabel}>Time</Text>
-            <Text style={styles.gridVal}>{ride.time}</Text>
+            <Text style={styles.gridVal}>{ride.time || 'N/A'}</Text>
           </GlassCard>
 
           <GlassCard style={styles.gridCell}>
-            <Feather name="users" size={18} color={colors.primary} />
+            <View style={styles.gridIconWrap}>
+              <Feather name="users" size={18} color={colors.primary} />
+            </View>
             <Text style={styles.gridLabel}>Seats Left</Text>
             <SeatSegmentedIndicator total={ride.seats} available={ride.seatsAvailable} size="small" />
           </GlassCard>
 
           <GlassCard style={styles.gridCell}>
-            <Feather name="dollar-sign" size={18} color={colors.primary} />
+            <View style={styles.gridIconWrap}>
+              <Feather name="dollar-sign" size={18} color={colors.primary} />
+            </View>
             <Text style={styles.gridLabel}>Fare per seat</Text>
             <Text style={styles.gridVal}>
               {dynamicPerPersonFare ? `PKR ${dynamicPerPersonFare}` : 'Free'}
@@ -1024,40 +1119,41 @@ const styles = StyleSheet.create({
   completedText: { ...typography.bodySmall, color: colors.accent, fontWeight: '600' },
   cancelledBanner: { flexDirection: 'row', alignItems: 'center', backgroundColor: 'rgba(239, 68, 68, 0.1)', padding: spacing.base, borderRadius: radii.md, marginBottom: spacing.md, borderWidth: 1, borderColor: 'rgba(239, 68, 68, 0.3)' },
   cancelledText: { ...typography.bodySmall, color: colors.danger, fontWeight: '600' },
-  detailMapCard: { height: 210, borderRadius: radii.lg, overflow: 'hidden', marginBottom: spacing.sm, borderWidth: 1, borderColor: colors.border },
+  detailMapCard: { height: 220, borderRadius: 16, overflow: 'hidden', marginBottom: spacing.sm, borderWidth: 1, borderColor: '#E2E8F0', backgroundColor: '#E2E8F0', position: 'relative' },
   detailMap: { ...StyleSheet.absoluteFillObject },
   markerBubble: { width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center', elevation: 3 },
   movingCarPin: { width: 36, height: 36, borderRadius: 18, backgroundColor: '#2563EB', alignItems: 'center', justifyContent: 'center', borderWidth: 2.5, borderColor: '#FFFFFF', elevation: 6 },
-  etaInfoBar: { borderRadius: radii.lg, padding: spacing.base, marginBottom: spacing.base, backgroundColor: 'rgba(30, 41, 59, 0.85)' },
+  etaInfoBar: { borderRadius: 16, padding: spacing.base, marginBottom: spacing.base, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E2E8F0' },
   etaInfoRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around' },
-  etaMetric: { alignItems: 'center', gap: 2 },
-  etaMetricVal: { ...typography.h3, color: colors.text, fontWeight: '700' },
-  etaMetricLabel: { ...typography.caption, color: colors.textSecondary },
-  etaDivider: { width: 1, height: 30, backgroundColor: colors.border },
-  routeCard: { borderRadius: radii.lg, padding: spacing.xl, marginBottom: spacing.base },
-  routeRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
-  locationLabel: { ...typography.body, color: colors.textSecondary },
-  locationVal: { fontWeight: '700', color: colors.text },
-  dashedLine: { height: 20, width: 2, borderStyle: 'dashed', borderWidth: 1, borderColor: colors.border, marginLeft: 9, marginVertical: 4 },
-  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.base, marginBottom: spacing.base },
-  gridCell: { width: '47%', borderRadius: radii.md, padding: spacing.base, alignItems: 'center', gap: 4 },
-  gridLabel: { ...typography.caption, color: colors.textSecondary },
-  gridVal: { ...typography.bodyLarge, fontWeight: '700', color: colors.text },
-  splitFareBadge: { fontSize: 10, color: colors.accent, fontWeight: '700' },
-  splitExplainer: { flexDirection: 'row', alignItems: 'center', backgroundColor: 'rgba(99, 102, 241, 0.1)', padding: spacing.sm, borderRadius: radii.md, borderWidth: 1, borderColor: 'rgba(99, 102, 241, 0.2)', marginBottom: spacing.base },
-  splitExplainerText: { ...typography.caption, color: colors.primaryLight, flex: 1 },
-  sectionTitle: { ...typography.h3, color: colors.text, fontWeight: '700', marginBottom: spacing.sm },
-  driverCard: { flexDirection: 'row', alignItems: 'center', gap: spacing.base, padding: spacing.base, borderRadius: radii.lg, marginBottom: spacing.xs },
-  avatarLarge: { width: 48, height: 48, borderRadius: radii.full, backgroundColor: colors.primaryLight, alignItems: 'center', justifyContent: 'center' },
-  avatarLetterLarge: { ...typography.h2, color: colors.primary, fontWeight: '700' },
-  driverName: { ...typography.bodyLarge, fontWeight: '700', color: colors.text },
-  driverSub: { ...typography.bodySmall, color: colors.textSecondary },
-  driverReliability: { fontSize: 11, color: colors.warning, marginTop: 2 },
-  vehicleCard: { borderRadius: radii.md, padding: spacing.base, marginBottom: spacing.base, backgroundColor: 'rgba(30, 41, 59, 0.5)' },
+  etaMetric: { alignItems: 'center', gap: 4 },
+  etaMetricVal: { ...typography.h3, lineHeight: 26, paddingVertical: 2, includeFontPadding: false, color: colors.text, fontWeight: '700' },
+  etaMetricLabel: { ...typography.caption, lineHeight: 16, paddingVertical: 1, includeFontPadding: false, color: colors.textSecondary },
+  etaDivider: { width: 1, height: 30, backgroundColor: '#E2E8F0' },
+  routeCard: { borderRadius: 16, padding: spacing.base, marginBottom: spacing.base, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E2E8F0' },
+  routeRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingVertical: 2 },
+  locationLabel: { ...typography.body, lineHeight: 22, paddingVertical: 2, includeFontPadding: false, color: colors.textSecondary, flex: 1 },
+  locationVal: { fontWeight: '700', lineHeight: 22, includeFontPadding: false, color: colors.text },
+  dashedLine: { height: 18, width: 2, borderStyle: 'dashed', borderWidth: 1, borderColor: '#CBD5E1', marginLeft: 11, marginVertical: 4 },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: spacing.md, marginBottom: spacing.base },
+  gridCell: { width: '48%', borderRadius: 16, paddingVertical: spacing.base, paddingHorizontal: spacing.sm, alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E2E8F0' },
+  gridIconWrap: { minHeight: 24, paddingVertical: 2, alignItems: 'center', justifyContent: 'center' },
+  gridLabel: { ...typography.caption, fontSize: 12, lineHeight: 18, paddingVertical: 2, includeFontPadding: false, color: colors.textSecondary, fontWeight: '600', textAlign: 'center' },
+  gridVal: { ...typography.bodyLarge, fontSize: 16, lineHeight: 22, paddingVertical: 2, includeFontPadding: false, fontWeight: '700', color: colors.text, textAlign: 'center' },
+  splitFareBadge: { fontSize: 11, lineHeight: 16, paddingVertical: 2, includeFontPadding: false, color: colors.accent, fontWeight: '700' },
+  splitExplainer: { flexDirection: 'row', alignItems: 'center', backgroundColor: 'rgba(37, 99, 235, 0.08)', padding: spacing.sm, borderRadius: radii.md, borderWidth: 1, borderColor: 'rgba(37, 99, 235, 0.2)', marginBottom: spacing.base },
+  splitExplainerText: { ...typography.caption, lineHeight: 18, paddingVertical: 1, includeFontPadding: false, color: colors.primaryDark, flex: 1 },
+  sectionTitle: { ...typography.h3, lineHeight: 26, paddingVertical: 2, includeFontPadding: false, color: colors.text, fontWeight: '700', marginBottom: spacing.sm },
+  driverCard: { flexDirection: 'row', alignItems: 'center', gap: spacing.base, padding: spacing.base, borderRadius: 16, marginBottom: spacing.sm, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E2E8F0' },
+  avatarLarge: { width: 48, height: 48, borderRadius: 24, backgroundColor: colors.primaryLight, alignItems: 'center', justifyContent: 'center' },
+  avatarLetterLarge: { ...typography.h2, lineHeight: 30, paddingVertical: 2, includeFontPadding: false, color: colors.primary, fontWeight: '700' },
+  driverName: { ...typography.bodyLarge, lineHeight: 22, paddingVertical: 2, includeFontPadding: false, fontWeight: '700', color: colors.text },
+  driverSub: { ...typography.bodySmall, lineHeight: 19, paddingVertical: 2, includeFontPadding: false, color: colors.textSecondary },
+  driverReliability: { fontSize: 12, lineHeight: 18, paddingVertical: 2, includeFontPadding: false, color: colors.warning, marginTop: 2 },
+  vehicleCard: { borderRadius: 16, padding: spacing.base, marginBottom: spacing.base, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E2E8F0' },
   vehicleInfoRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.base },
-  vehicleIconBadge: { width: 36, height: 36, borderRadius: radii.sm, backgroundColor: colors.primary + '15', alignItems: 'center', justifyContent: 'center' },
-  vehicleTitle: { ...typography.body, fontWeight: '700', color: colors.text },
-  vehiclePlate: { ...typography.caption, color: colors.textSecondary, marginTop: 2 },
+  vehicleIconBadge: { width: 38, height: 38, borderRadius: radii.sm, backgroundColor: 'rgba(37, 99, 235, 0.1)', alignItems: 'center', justifyContent: 'center' },
+  vehicleTitle: { ...typography.body, lineHeight: 20, paddingVertical: 2, includeFontPadding: false, fontWeight: '700', color: colors.text },
+  vehiclePlate: { ...typography.caption, lineHeight: 18, paddingVertical: 2, includeFontPadding: false, color: colors.textSecondary, marginTop: 2 },
   sameGenderBadge: { flexDirection: 'row', alignItems: 'center', paddingVertical: 4, paddingHorizontal: 8, borderRadius: radii.full, backgroundColor: 'rgba(192, 132, 252, 0.15)', borderWidth: 1, borderColor: '#C084FC' },
   sameGenderBadgeText: { fontSize: 10, color: '#C084FC', fontWeight: '700' },
   chatBtn: { width: 40, height: 40, borderRadius: radii.full, borderWidth: 1.5, borderColor: colors.primary, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(99, 102, 241, 0.1)' },

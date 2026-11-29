@@ -11,10 +11,16 @@ import {
   Dimensions,
   Platform
 } from 'react-native';
-import MapView from './AppMapView';
+import MapView, { Marker } from './AppMapView';
+import { PROVIDER_GOOGLE } from 'react-native-maps';
 import MapErrorBoundary from './MapErrorBoundary';
 import * as Location from 'expo-location';
-import { getSafeCurrentPosition, CAMPUS_DEFAULT_COORDS } from '../../utils/locationHelper';
+import {
+  getSafeCurrentPosition,
+  CAMPUS_DEFAULT_COORDS,
+  CAMPUS_DEFAULT_REGION,
+  isValidCoordPair,
+} from '../../utils/locationHelper';
 import { Feather } from '@expo/vector-icons';
 import { colors, typography, spacing, radii } from '../../theme';
 import GlassCard from '../glass/GlassCard';
@@ -46,47 +52,72 @@ export default function LocationPicker({
   const [suggestions, setSuggestions] = useState([]);
   const [permissionDenied, setPermissionDenied] = useState(false);
   
+  const hasInitialValidCoords = isValidCoordPair(initialLocation?.lat, initialLocation?.lng);
+
   // Selected location state
   const [selectedLoc, setSelectedLoc] = useState({
     address: initialLocation?.address || (typeof initialLocation === 'string' ? initialLocation : CAMPUS_DEFAULT_COORDS.address),
-    lat: initialLocation?.lat ?? CAMPUS_DEFAULT_COORDS.lat,
-    lng: initialLocation?.lng ?? CAMPUS_DEFAULT_COORDS.lng
+    lat: hasInitialValidCoords ? initialLocation.lat : CAMPUS_DEFAULT_COORDS.lat,
+    lng: hasInitialValidCoords ? initialLocation.lng : CAMPUS_DEFAULT_COORDS.lng
   });
 
   // Map region state (default campus center)
-  const [region, setRegion] = useState({
-    latitude: initialLocation?.lat ?? CAMPUS_DEFAULT_COORDS.latitude,
-    longitude: initialLocation?.lng ?? CAMPUS_DEFAULT_COORDS.longitude,
-    latitudeDelta: 0.012,
-    longitudeDelta: 0.012,
-  });
+  const [region, setRegion] = useState(
+    hasInitialValidCoords
+      ? {
+          latitude: initialLocation.lat,
+          longitude: initialLocation.lng,
+          latitudeDelta: 0.015,
+          longitudeDelta: 0.015,
+        }
+      : CAMPUS_DEFAULT_REGION
+  );
 
   const mapRef = useRef(null);
   const debounceTimer = useRef(null);
 
-  // Request permissions & initialize user position safely
+  // Request permissions & initialize user position safely (getLastKnownPositionAsync first, then balanced GPS)
   useEffect(() => {
     if (visible) {
       let active = true;
       (async () => {
-        const res = await getSafeCurrentPosition({ accuracy: Location.Accuracy.Balanced, timeoutMs: 8000 });
+        const res = await getSafeCurrentPosition({
+          accuracy: Location.Accuracy.Balanced,
+          timeoutMs: 8000,
+          onLastKnownPosition: (lastCoords) => {
+            if (!active || hasInitialValidCoords) return;
+            const fastReg = {
+              latitude: lastCoords.latitude,
+              longitude: lastCoords.longitude,
+              latitudeDelta: 0.015,
+              longitudeDelta: 0.015,
+            };
+            setPermissionDenied(false);
+            setRegion(fastReg);
+            mapRef.current?.animateToRegion?.(fastReg, 350);
+          },
+        });
         if (!active) return;
         setPermissionDenied(!res.granted);
-        if (!initialLocation?.lat) {
+        if (!hasInitialValidCoords) {
+          const validCoords = isValidCoordPair(res.coords?.latitude, res.coords?.longitude)
+            ? res.coords
+            : CAMPUS_DEFAULT_COORDS;
           const newReg = {
-            latitude: res.coords.latitude,
-            longitude: res.coords.longitude,
-            latitudeDelta: 0.012,
-            longitudeDelta: 0.012,
+            latitude: validCoords.latitude,
+            longitude: validCoords.longitude,
+            latitudeDelta: 0.015,
+            longitudeDelta: 0.015,
           };
           setRegion(newReg);
+          mapRef.current?.animateToRegion?.(newReg, 500);
           if (!res.isFallback) {
-            reverseGeocode(res.coords.latitude, res.coords.longitude);
+            reverseGeocode(validCoords.latitude, validCoords.longitude);
           } else {
             setSelectedLoc({
               address: CAMPUS_DEFAULT_COORDS.address,
-              lat: res.coords.latitude,
-              lng: res.coords.longitude,
+              lat: validCoords.latitude,
+              lng: validCoords.longitude,
             });
           }
         }
@@ -161,6 +192,7 @@ export default function LocationPicker({
 
   // Handle map region change end (center pin drag UX)
   const handleRegionChangeComplete = (newRegion) => {
+    if (!isValidCoordPair(newRegion?.latitude, newRegion?.longitude)) return;
     setRegion(newRegion);
     if (debounceTimer.current) clearTimeout(debounceTimer.current);
     debounceTimer.current = setTimeout(() => {
@@ -292,10 +324,19 @@ export default function LocationPicker({
             >
               <MapView
                 ref={mapRef}
-                style={styles.map}
+                provider={PROVIDER_GOOGLE}
+                style={StyleSheet.absoluteFillObject}
                 initialRegion={region}
+                region={region}
+                showsUserLocation={!permissionDenied}
+                showsMyLocationButton={!permissionDenied}
                 onRegionChangeComplete={handleRegionChangeComplete}
-              />
+              >
+                <Marker
+                  coordinate={{ latitude: region.latitude, longitude: region.longitude }}
+                  title={selectedLoc.address || 'Selected Location'}
+                />
+              </MapView>
             </MapErrorBoundary>
 
             {permissionDenied && (
@@ -533,7 +574,12 @@ const styles = StyleSheet.create({
   },
   mapWrapper: {
     flex: 1,
+    minHeight: Math.max(320, Math.round(height * 0.55)),
+    borderRadius: 16,
+    marginHorizontal: spacing.base,
+    overflow: 'hidden',
     position: 'relative',
+    backgroundColor: '#E2E8F0',
   },
   map: {
     ...StyleSheet.absoluteFillObject,
@@ -578,11 +624,12 @@ const styles = StyleSheet.create({
   },
   addressPill: {
     position: 'absolute',
-    top: spacing.base,
-    left: spacing.base,
-    right: spacing.base,
-    padding: spacing.base,
-    borderRadius: radii.lg,
+    top: spacing.sm,
+    left: spacing.sm,
+    right: 64,
+    paddingVertical: 10,
+    paddingHorizontal: spacing.base,
+    borderRadius: 16,
   },
   addressRow: {
     flexDirection: 'row',
