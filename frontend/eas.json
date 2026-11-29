@@ -18,7 +18,8 @@
         "buildType": "apk"
       },
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://nestcu.onrender.com"
+        "EXPO_PUBLIC_API_URL": "https://nestcu.onrender.com",
+        "EXPO_PUBLIC_GOOGLE_MAPS_API_KEY": "AIzaSyBKa7q4919lsvmXcKL1wHuy9Eb2uKGdcZo"
       }
     },
     "production": {
@@ -27,7 +28,8 @@
         "buildType": "app-bundle"
       },
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://nestcu.onrender.com"
+        "EXPO_PUBLIC_API_URL": "https://nestcu.onrender.com",
+        "EXPO_PUBLIC_GOOGLE_MAPS_API_KEY": "AIzaSyBKa7q4919lsvmXcKL1wHuy9Eb2uKGdcZo"
       }
     }
   },
