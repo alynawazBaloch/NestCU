@@ -91,16 +91,6 @@ export default function MyProfileScreen({ navigation }) {
       }
       const nextStats = profileRes.data?.stats || null;
       setStats(nextStats);
-      setPostsCount(
-        profileRes.data?.postsCount ??
-          nextStats?.postsCount ??
-          nextStats?.posts ??
-          ((nextStats?.books || 0) +
-            (nextStats?.tech || 0) +
-            (nextStats?.hostels || 0) +
-            (nextStats?.ridesCreated || nextStats?.rides || 0) +
-            (nextStats?.academic || 0))
-      );
       setReviewCount(profileRes.data?.reviewCount || 0);
 
       const [activityRes, listingsRes] = await Promise.all([
@@ -108,8 +98,25 @@ export default function MyProfileScreen({ navigation }) {
         api.get('/profile/listings').catch(() => ({ data: { listings: [] } }))
       ]);
 
-      setActivity(activityRes.data.activity || []);
-      setListings(listingsRes.data.listings || []);
+      const activityList = activityRes.data.activity || [];
+      const listingsList = listingsRes.data.listings || [];
+      setActivity(activityList);
+      setListings(listingsList);
+
+      const rawApiPosts =
+        nextStats?.posts ??
+        nextStats?.postsCount ??
+        nextStats?.totalPosts ??
+        profileRes.data?.postsCount ??
+        profileRes.data?.totalPosts ??
+        userData?.postsCount ??
+        ((nextStats?.books || 0) +
+          (nextStats?.tech || 0) +
+          (nextStats?.hostels || 0) +
+          (nextStats?.ridesCreated || nextStats?.rides || 0) +
+          (nextStats?.academic || 0));
+      const apiPostsNum = Number(rawApiPosts) || 0;
+      setPostsCount(apiPostsNum > 0 ? apiPostsNum : Math.max(listingsList.length, activityList.length));
 
       try {
         const savedRes = await api.get('/profile/saved');
@@ -627,14 +634,14 @@ export default function MyProfileScreen({ navigation }) {
         {renderCompletenessCard()}
 
         {/* Stats Card */}
-        {stats && (
+        {(stats || listings.length > 0 || activity.length > 0 || postsCount > 0) && (
           <View style={[styles.statsCard, { backgroundColor: cardBg, borderColor: cardBorder }]}>
             <View style={styles.statBox}>
               <View style={[styles.statIconCircle, { backgroundColor: '#DBEAFE' }]}>
                 <Feather name="navigation" size={16} color={colors.primary} />
               </View>
               <CountUpNumber
-                targetValue={stats.ridesCompleted || stats.rides || 0}
+                targetValue={stats?.ridesCompleted || stats?.rides || 0}
                 style={[styles.statNumber, { color: activeColors.text }]}
               />
               <Text style={[styles.statLabel, { color: activeColors.textSecondary }]}>Rides Done</Text>
@@ -647,7 +654,7 @@ export default function MyProfileScreen({ navigation }) {
                 <Feather name="shopping-bag" size={16} color="#059669" />
               </View>
               <CountUpNumber
-                targetValue={stats.itemsSold || 0}
+                targetValue={stats?.itemsSold || 0}
                 style={[styles.statNumber, { color: activeColors.text }]}
               />
               <Text style={[styles.statLabel, { color: activeColors.textSecondary }]}>Items Sold</Text>
@@ -660,7 +667,13 @@ export default function MyProfileScreen({ navigation }) {
                 <Feather name="layers" size={16} color="#7C3AED" />
               </View>
               <CountUpNumber
-                targetValue={postsCount}
+                targetValue={Number(
+                  stats?.posts ??
+                    stats?.postsCount ??
+                    stats?.totalPosts ??
+                    profile?.postsCount ??
+                    (postsCount || listings?.length || activity?.length || 0)
+                ) || Math.max(postsCount || 0, listings?.length || 0, activity?.length || 0)}
                 style={[styles.statNumber, { color: activeColors.text }]}
               />
               <Text style={[styles.statLabel, { color: activeColors.textSecondary }]}>Posts</Text>

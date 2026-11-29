@@ -87,7 +87,7 @@ const computeUserProfileStats = async (userId) => {
     FYPPost.countDocuments({ author: userId, isDeleted: { $ne: true } }),
     CodingQuestion.countDocuments({ author: userId, isDeleted: { $ne: true } }),
     StudyResource.countDocuments({ uploader: userId, isDeleted: { $ne: true } }),
-    StudyGroup.countDocuments({ createdBy: userId, isActive: { $ne: false } }),
+    StudyGroup.countDocuments({ createdBy: userId, isActive: { $ne: false }, isDeleted: { $ne: true } }),
     Book.countDocuments({ seller: userId, status: 'sold', isDeleted: { $ne: true } }),
     TechItem.countDocuments({ seller: userId, status: 'sold', isDeleted: { $ne: true } }),
   ]);
@@ -107,6 +107,7 @@ const computeUserProfileStats = async (userId) => {
     academic: academicCount,
     posts: postsCount,
     postsCount,
+    totalPosts: postsCount,
     itemsSold,
     totalListings,
   };
@@ -139,6 +140,7 @@ router.get('/me', protect, async (req, res, next) => {
     res.status(200).json({
       user,
       postsCount: stats.postsCount,
+      totalPosts: stats.postsCount,
       stats,
       reviewCount
     });
