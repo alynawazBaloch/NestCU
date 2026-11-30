@@ -16,6 +16,7 @@ import { Feather } from '@expo/vector-icons';
 import { Image as ExpoImage } from 'expo-image';
 import { colors, spacing, typography, radii, shadows, getTheme } from '../../theme';
 import api, { resolveMediaUrl } from '../../utils/api';
+import { uploadAvatarAsset } from '../../utils/avatarUpload';
 import { useAuthStore } from '../../store/authStore';
 import { triggerHaptic } from '../../utils/haptics';
 import { pickImagesFromLibrarySafely, takePhotoWithCameraSafely } from '../../utils/mediaPickerHelper';
@@ -226,22 +227,56 @@ export default function EditProfileScreen({ navigation }) {
     return Object.keys(newErrors).length === 0;
   };
 
+  const uploadPhotoFile = async (assetOrUri) => {
+    setUploading(true);
+    setUploadError(null);
+    try {
+      const uploadedUrl = await uploadAvatarAsset(assetOrUri);
+      setAvatarUrl(uploadedUrl);
+      setPhotoUri(null);
+      setPhotoAsset(null);
+      setPhotoChanged(false);
+      setAvatarLoadError(false);
+      setInitialData((prev) => (prev ? { ...prev, avatarUrl: uploadedUrl } : prev));
+      return uploadedUrl;
+    } catch (err) {
+      const errMsg =
+        err?.response?.data?.error ||
+        err?.response?.data?.message ||
+        err?.message ||
+        'Photo upload failed';
+      console.warn('Photo upload failed:', errMsg);
+      setUploadError(errMsg);
+      throw err;
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleSelectedAvatarAsset = async (asset) => {
+    setPhotoUri(asset.uri);
+    setPhotoAsset(asset);
+    setPhotoChanged(true);
+    setUploadError(null);
+    setAvatarLoadError(false);
+    try {
+      await uploadPhotoFile(asset);
+    } catch {
+      // uploadError is set with Retry button; Save also retries if photoChanged remains true
+    }
+  };
+
   const handlePickImage = async () => {
     const res = await pickImagesFromLibrarySafely({
       allowsEditing: true,
       aspect: [1, 1],
     });
     if (!res.granted && res.error) {
-      Alert.alert('Permission Denied', res.error);
+      showNotice('Permission Denied', res.error);
       return;
     }
     if (!res.canceled && res.assets.length > 0 && res.assets[0]?.uri) {
-      const asset = res.assets[0];
-      setPhotoUri(asset.uri);
-      setPhotoAsset(asset);
-      setPhotoChanged(true);
-      setUploadError(null);
-      setAvatarLoadError(false);
+      await handleSelectedAvatarAsset(res.assets[0]);
     }
   };
 
@@ -255,16 +290,12 @@ export default function EditProfileScreen({ navigation }) {
       return;
     }
     if (!res.canceled && res.assets.length > 0 && res.assets[0]?.uri) {
-      const asset = res.assets[0];
-      setPhotoUri(asset.uri);
-      setPhotoAsset(asset);
-      setPhotoChanged(true);
-      setUploadError(null);
-      setAvatarLoadError(false);
+      await handleSelectedAvatarAsset(res.assets[0]);
     }
   };
 
   const handlePhotoPress = () => {
+    if (uploading) return;
     if (Platform.OS === 'web') {
       handlePickImage();
       return;
@@ -283,68 +314,13 @@ export default function EditProfileScreen({ navigation }) {
             setPhotoUri(null);
             setPhotoAsset(null);
             setPhotoChanged(true);
+            setUploadError(null);
             setAvatarLoadError(false);
           }
         },
         { text: 'Cancel', style: 'cancel' }
       ]
     );
-  };
-
-  const uploadPhotoFile = async (assetOrUri) => {
-    setUploading(true);
-    setUploadError(null);
-    try {
-      const uri = typeof assetOrUri === 'string' ? assetOrUri : assetOrUri?.uri;
-      const rawMime = typeof assetOrUri === 'object' ? assetOrUri?.mimeType : '';
-      const mimeType = rawMime && rawMime.includes('/') ? rawMime : 'image/jpeg';
-      const rawName = (typeof assetOrUri === 'object' && assetOrUri?.fileName) || 'avatar.jpg';
-      const fileName = rawName.includes('.') ? rawName : 'avatar.jpg';
-
-      const formData = new FormData();
-      let uploadedUrl = '';
-      if (Platform.OS === 'web') {
-        let fileOrBlob = typeof assetOrUri === 'object' ? assetOrUri?.file : null;
-        if (!fileOrBlob && uri) {
-          const response = await fetch(uri);
-          fileOrBlob = await response.blob();
-        }
-        if (!fileOrBlob) {
-          throw new Error('Could not read selected image');
-        }
-        formData.append('avatar', fileOrBlob, fileName);
-        const res = await api.post('/users/avatar', formData, {
-          headers: { 'Content-Type': undefined },
-          transformRequest: (data) => data
-        });
-        uploadedUrl = res.data?.avatarUrl || res.data?.url || '';
-      } else {
-        formData.append('avatar', {
-          uri,
-          name: fileName,
-          type: mimeType
-        });
-
-        const res = await api.post('/users/avatar', formData, {
-          headers: { 'Content-Type': undefined },
-          transformRequest: (data) => data,
-          timeout: 60000
-        });
-        uploadedUrl = res.data?.avatarUrl || res.data?.url || '';
-      }
-
-      if (!uploadedUrl || typeof uploadedUrl !== 'string' || uploadedUrl.startsWith('file://')) {
-        throw new Error('Server did not return a permanent image URL');
-      }
-      updateUser({ avatarUrl: uploadedUrl });
-      return uploadedUrl;
-    } catch (err) {
-      console.warn('Photo upload failed:', err?.response?.data?.error || err?.message || err);
-      setUploadError(err.response?.data?.error || 'Photo upload failed');
-      throw err;
-    } finally {
-      setUploading(false);
-    }
   };
 
   const handleSave = async () => {

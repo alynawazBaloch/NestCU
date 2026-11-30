@@ -27,12 +27,20 @@ const saveLocalDevFile = (buffer, folder, ext) => {
 
 const isConfigured = Boolean(
   process.env.CLOUDINARY_CLOUD_NAME &&
-  !['nestcu', 'your_cloud_name', 'placeholder', 'demo'].includes(String(process.env.CLOUDINARY_CLOUD_NAME).trim().toLowerCase()) &&
+  !['your_cloud_name', 'placeholder', 'demo', 'changeme'].includes(String(process.env.CLOUDINARY_CLOUD_NAME).trim().toLowerCase()) &&
   process.env.CLOUDINARY_API_KEY &&
   process.env.CLOUDINARY_API_SECRET &&
   process.env.CLOUDINARY_API_KEY !== '1234567890' &&
   process.env.CLOUDINARY_API_KEY !== 'your_api_key'
 );
+
+const createCloudinaryConfigError = (detail) => {
+  const err = new Error('Image storage (Cloudinary) is not configured on server');
+  err.status = 500;
+  err.code = 'CLOUDINARY_NOT_CONFIGURED';
+  if (detail) err.detail = detail;
+  return err;
+};
 
 const isCloudinaryCredentialError = (error) => {
   if (!error) return false;
@@ -64,57 +72,38 @@ cloudinary.config({
   secure: true
 });
 
-/**
- * Uploads an image buffer to Cloudinary using upload_stream
- * @param {Buffer} buffer - File buffer from multer memoryStorage
- * @param {object} options - Options such as { folder: 'nestcu/tech' }
- * @returns {Promise<string>} - Resolves to https secure_url
- */
-const uploadImageBuffer = (buffer, options = {}) => {
+const uploadBufferToCloudinary = (buffer, { defaultFolder, defaultResourceType, invalidBufferMessage }, options = {}) => {
   return new Promise((resolve, reject) => {
     if (!buffer || !Buffer.isBuffer(buffer)) {
-      return reject(new Error('Invalid image buffer provided'));
-    }
-
-    // In production, mock uploads are strictly refused
-    if (process.env.NODE_ENV === 'production') {
-      if (!isConfigured) {
-        return reject(new Error('Cloudinary is not properly configured. Mock uploads are strictly refused in production.'));
-      }
+      return reject(new Error(invalidBufferMessage));
     }
 
     // Mock only when NODE_ENV === 'test'
     if (process.env.NODE_ENV === 'test') {
-      const folder = options.folder || 'nestcu/uploads';
-      const mockUrl = `https://res.cloudinary.com/${process.env.CLOUDINARY_CLOUD_NAME || 'nestcu'}/image/upload/${folder}/mock_${Date.now()}_${Math.random().toString(36).substring(7)}.jpg`;
-      return resolve(mockUrl);
+      const folder = options.folder || defaultFolder;
+      if (defaultResourceType === 'raw') {
+        const ext = options.filename ? options.filename.split('.').pop() : 'pdf';
+        return resolve(`https://res.cloudinary.com/${process.env.CLOUDINARY_CLOUD_NAME || 'nestcu'}/raw/upload/${folder}/mock_${Date.now()}_${Math.random().toString(36).substring(7)}.${ext}`);
+      }
+      return resolve(`https://res.cloudinary.com/${process.env.CLOUDINARY_CLOUD_NAME || 'nestcu'}/image/upload/${folder}/mock_${Date.now()}_${Math.random().toString(36).substring(7)}.jpg`);
     }
 
-    // In local development without real Cloudinary credentials, store the real file locally so images render
-    if (!isConfigured && process.env.NODE_ENV !== 'production') {
-      try {
-        return resolve(saveLocalImageFallback(buffer, options.folder));
-      } catch (localErr) {
-        return reject(localErr);
-      }
+    // Never save ephemeral local /uploads paths to MongoDB; require valid Cloudinary configuration
+    if (!isConfigured) {
+      return reject(createCloudinaryConfigError('Missing or placeholder Cloudinary environment variables'));
     }
 
     const uploadOptions = {
-      folder: options.folder || 'nestcu/uploads',
-      resource_type: 'image',
+      folder: options.folder || defaultFolder,
+      resource_type: options.resource_type || defaultResourceType,
       secure: true,
       ...options
     };
 
     const stream = cloudinary.uploader.upload_stream(uploadOptions, (error, result) => {
       if (error) {
-        if (process.env.NODE_ENV !== 'production' && isCloudinaryCredentialError(error)) {
-          try {
-            console.warn('Cloudinary credentials invalid in dev, falling back to local storage:', error.message);
-            return resolve(saveLocalImageFallback(buffer, options.folder));
-          } catch (localErr) {
-            return reject(localErr);
-          }
+        if (isCloudinaryCredentialError(error)) {
+          return reject(createCloudinaryConfigError(error.message));
         }
         console.error('Cloudinary upload error:', error);
         return reject(error);
@@ -130,67 +119,39 @@ const uploadImageBuffer = (buffer, options = {}) => {
 };
 
 /**
+ * Uploads an image buffer to Cloudinary using upload_stream
+ * @param {Buffer} buffer - File buffer from multer memoryStorage
+ * @param {object} options - Options such as { folder: 'nestcu/tech' }
+ * @returns {Promise<string>} - Resolves to https secure_url
+ */
+const uploadImageBuffer = (buffer, options = {}) => {
+  return uploadBufferToCloudinary(
+    buffer,
+    {
+      defaultFolder: 'nestcu/uploads',
+      defaultResourceType: 'image',
+      invalidBufferMessage: 'Invalid image buffer provided'
+    },
+    options
+  );
+};
+
+/**
  * Uploads an arbitrary file buffer (e.g. PDF, DOCX) to Cloudinary
  * @param {Buffer} buffer - File buffer from multer memoryStorage
  * @param {object} options - Options such as { folder: 'nestcu/resources', filename: 'test.pdf', resource_type: 'raw' }
  * @returns {Promise<string>} - Resolves to https secure_url
  */
 const uploadFileBuffer = (buffer, options = {}) => {
-  return new Promise((resolve, reject) => {
-    if (!buffer || !Buffer.isBuffer(buffer)) {
-      return reject(new Error('Invalid file buffer provided'));
-    }
-
-    // In production, mock uploads are strictly refused
-    if (process.env.NODE_ENV === 'production') {
-      if (!isConfigured) {
-        return reject(new Error('Cloudinary is not properly configured. Mock uploads are strictly refused in production.'));
-      }
-    }
-
-    if (process.env.NODE_ENV === 'test') {
-      const folder = options.folder || 'nestcu/resources';
-      const ext = options.filename ? options.filename.split('.').pop() : 'pdf';
-      const mockUrl = `https://res.cloudinary.com/${process.env.CLOUDINARY_CLOUD_NAME || 'nestcu'}/raw/upload/${folder}/mock_${Date.now()}_${Math.random().toString(36).substring(7)}.${ext}`;
-      return resolve(mockUrl);
-    }
-
-    if (!isConfigured && process.env.NODE_ENV !== 'production') {
-      try {
-        return resolve(saveLocalFileFallback(buffer, options.folder, options.filename));
-      } catch (localErr) {
-        return reject(localErr);
-      }
-    }
-
-    const uploadOptions = {
-      folder: options.folder || 'nestcu/resources',
-      resource_type: options.resource_type || 'auto',
-      secure: true,
-      ...options
-    };
-
-    const stream = cloudinary.uploader.upload_stream(uploadOptions, (error, result) => {
-      if (error) {
-        if (process.env.NODE_ENV !== 'production' && isCloudinaryCredentialError(error)) {
-          try {
-            console.warn('Cloudinary credentials invalid in dev, falling back to local file storage:', error.message);
-            return resolve(saveLocalFileFallback(buffer, options.folder, options.filename));
-          } catch (localErr) {
-            return reject(localErr);
-          }
-        }
-        console.error('Cloudinary file upload error:', error);
-        return reject(error);
-      }
-      if (!result || !result.secure_url) {
-        return reject(new Error('Cloudinary response missing secure_url'));
-      }
-      resolve(result.secure_url);
-    });
-
-    stream.end(buffer);
-  });
+  return uploadBufferToCloudinary(
+    buffer,
+    {
+      defaultFolder: 'nestcu/resources',
+      defaultResourceType: options.resource_type || 'auto',
+      invalidBufferMessage: 'Invalid file buffer provided'
+    },
+    options
+  );
 };
 
 /**

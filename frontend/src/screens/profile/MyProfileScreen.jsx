@@ -7,7 +7,8 @@ import {
   ScrollView,
   RefreshControl,
   Alert,
-  Platform
+  Platform,
+  ActivityIndicator
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useIsFocused } from '@react-navigation/native';
@@ -19,6 +20,8 @@ import { CountUpNumber, SkeletonShimmer } from '../../components/animated';
 import FilterChip from '../../components/animated/FilterChip';
 import AnimatedButton from '../../components/animated/AnimatedButton';
 import api, { resolveMediaUrl } from '../../utils/api';
+import { uploadAvatarAsset } from '../../utils/avatarUpload';
+import { pickImagesFromLibrarySafely, takePhotoWithCameraSafely } from '../../utils/mediaPickerHelper';
 import { useAuthStore } from '../../store/authStore';
 import { useTabBarScroll } from '../../context/TabBarScrollContext';
 
@@ -52,6 +55,7 @@ export default function MyProfileScreen({ navigation }) {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [avatarError, setAvatarError] = useState(false);
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
 
   const [profile, setProfile] = useState(null);
   const [stats, setStats] = useState(null);
@@ -80,11 +84,16 @@ export default function MyProfileScreen({ navigation }) {
       const profileRes = meData?.user ? { data: meData } : await api.get('/users/me');
       const userData = profileRes.data?.user;
       if (userData) {
-        setProfile((prev) => ({
-          ...(prev || {}),
-          ...userData,
-          avatarUrl: userData.avatarUrl ?? prev?.avatarUrl ?? currentAuthUser?.avatarUrl ?? '',
-        }));
+        setProfile((prev) => {
+          const incomingAvatar =
+            typeof userData.avatarUrl === 'string' ? userData.avatarUrl.trim() : '';
+          return {
+            ...(prev || {}),
+            ...userData,
+            avatarUrl:
+              incomingAvatar || prev?.avatarUrl || currentAuthUser?.avatarUrl || '',
+          };
+        });
         if (!meData?.user) {
           syncUserSnapshot(userData);
         }
@@ -173,8 +182,71 @@ export default function MyProfileScreen({ navigation }) {
     }
   };
 
+  const handleDirectAvatarUpload = async (asset) => {
+    if (!asset?.uri) return;
+    setUploadingAvatar(true);
+    try {
+      const permanentUrl = await uploadAvatarAsset(asset);
+      setProfile((prev) => ({ ...(prev || {}), avatarUrl: permanentUrl }));
+      setAvatarError(false);
+    } catch (err) {
+      const errMsg =
+        err?.response?.data?.error ||
+        err?.response?.data?.message ||
+        err?.message ||
+        'Photo upload failed, please try again.';
+      showNotice('Upload Failed', errMsg);
+    } finally {
+      setUploadingAvatar(false);
+    }
+  };
+
+  const handlePickAvatarFromLibrary = async () => {
+    const res = await pickImagesFromLibrarySafely({
+      allowsEditing: true,
+      aspect: [1, 1],
+    });
+    if (!res.granted && res.error) {
+      showNotice('Permission Denied', res.error);
+      return;
+    }
+    if (!res.canceled && res.assets.length > 0 && res.assets[0]?.uri) {
+      await handleDirectAvatarUpload(res.assets[0]);
+    }
+  };
+
+  const handleTakeAvatarPhoto = async () => {
+    const res = await takePhotoWithCameraSafely({
+      allowsEditing: true,
+      aspect: [1, 1],
+    });
+    if (!res.granted && res.error) {
+      showNotice('Permission Denied', res.error);
+      return;
+    }
+    if (!res.canceled && res.assets.length > 0 && res.assets[0]?.uri) {
+      await handleDirectAvatarUpload(res.assets[0]);
+    }
+  };
+
+  const handleAvatarPress = () => {
+    if (uploadingAvatar) return;
+    if (Platform.OS === 'web') {
+      handlePickAvatarFromLibrary();
+      return;
+    }
+    Alert.alert('Profile Photo', 'Update your profile picture:', [
+      { text: 'Take Photo', onPress: handleTakeAvatarPhoto },
+      { text: 'Choose from Library', onPress: handlePickAvatarFromLibrary },
+      { text: 'Edit Profile', onPress: () => navigation.navigate('EditProfile') },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
+  };
+
   const resolvedAvatarUrl = resolveMediaUrl(profile?.avatarUrl || authUser?.avatarUrl);
-  const hasValidAvatar = Boolean(resolvedAvatarUrl && !avatarError);
+  const hasValidAvatar = Boolean(
+    resolvedAvatarUrl && /^https?:\/\//i.test(resolvedAvatarUrl) && !avatarError
+  );
 
   // Profile Completeness Checklist
   const hasPhoto = hasValidAvatar;
@@ -528,12 +600,14 @@ export default function MyProfileScreen({ navigation }) {
 
           <View style={styles.heroBody}>
             <TouchableOpacity
-              onPress={() => navigation.navigate('EditProfile')}
+              onPress={handleAvatarPress}
               activeOpacity={0.85}
+              disabled={uploadingAvatar}
               style={[styles.avatarWrapper, { borderColor: isDark ? '#0F172A' : '#FFFFFF', backgroundColor: subtleSurface }]}
             >
               {hasValidAvatar ? (
                 <ExpoImage
+                  key={resolvedAvatarUrl}
                   source={{ uri: resolvedAvatarUrl }}
                   style={styles.avatar}
                   contentFit="cover"
@@ -547,9 +621,15 @@ export default function MyProfileScreen({ navigation }) {
                   </Text>
                 </View>
               )}
-              <View style={[styles.avatarCameraBadge, { backgroundColor: isDark ? activeColors.primary : '#181A1F' }]}>
-                <Feather name="camera" size={12} color="#FFFFFF" />
-              </View>
+              {uploadingAvatar ? (
+                <View style={styles.avatarUploadOverlay}>
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                </View>
+              ) : (
+                <View style={[styles.avatarCameraBadge, { backgroundColor: isDark ? activeColors.primary : '#181A1F' }]}>
+                  <Feather name="camera" size={12} color="#FFFFFF" />
+                </View>
+              )}
             </TouchableOpacity>
 
             <View style={styles.nameRow}>
@@ -806,6 +886,13 @@ const styles = StyleSheet.create({
     borderRadius: 13,
     borderWidth: 2,
     borderColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarUploadOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    borderRadius: 42,
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
     alignItems: 'center',
     justifyContent: 'center',
   },

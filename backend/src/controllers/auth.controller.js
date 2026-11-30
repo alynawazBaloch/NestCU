@@ -38,6 +38,41 @@ const isTestOnlyRequest = (req) => {
   return process.env.NODE_ENV === 'test' && req?.headers?.['x-simulate-prod'] !== 'true';
 };
 
+/**
+ * Dispatches OTP email with a strict 8s timeout guard so slow/blocked SMTP
+ * never stalls registration, resend-otp, or forgot-password responses.
+ */
+const dispatchOtpEmailSafely = async (email, otpCode, purpose) => {
+  if (process.env.NODE_ENV === 'test') {
+    return { delivered: true, provider: 'test' };
+  }
+
+  let timeoutHandle;
+  try {
+    const timeoutPromise = new Promise((_, reject) => {
+      timeoutHandle = setTimeout(() => {
+        reject(new Error('OTP email delivery timed out after 8000ms'));
+      }, 8000);
+    });
+
+    const result = await Promise.race([
+      sendOTP(email, otpCode, purpose),
+      timeoutPromise,
+    ]);
+
+    if (result && result.delivered === false) {
+      console.log('[OTP]', email, otpCode);
+    }
+    return result;
+  } catch (emailErr) {
+    console.warn(`[OTP EMAIL FALLBACK] ${purpose} email failed/timed out for ${email}:`, emailErr?.message || emailErr);
+    console.log('[OTP]', email, otpCode);
+    return { delivered: false, error: emailErr?.message };
+  } finally {
+    if (timeoutHandle) clearTimeout(timeoutHandle);
+  }
+};
+
 // GET /api/auth/config
 const getAuthConfig = (req, res) => {
   res.status(200).json({
@@ -154,11 +189,13 @@ const register = async (req, res, next) => {
     });
     await newOTP.save();
 
-    // Send email
-    await sendOTP(cleanEmail, otpCode, 'registration');
+    // Send email (never block/abort registration if SMTP is slow or unreachable)
+    await dispatchOtpEmailSafely(cleanEmail, otpCode, 'registration');
 
     res.status(201).json({
-      message: 'Registration initiated. Please verify your email with the OTP sent.',
+      success: true,
+      requiresOtp: true,
+      message: 'Registration initiated. Verification code sent to your university email.',
       email: cleanEmail,
       ...(isTestOnlyRequest(req) && { testOtp: otpCode })
     });
@@ -339,7 +376,7 @@ const resendOtp = async (req, res, next) => {
     await newOTP.save();
 
     // Send email
-    await sendOTP(cleanEmail, otpCode, purpose);
+    await dispatchOtpEmailSafely(cleanEmail, otpCode, purpose);
 
     res.status(200).json({
       message: 'A new verification code has been sent.',
@@ -413,7 +450,7 @@ const login = async (req, res, next) => {
         yearOfStudy: user.yearOfStudy,
         role: user.role,
         status: user.status,
-        avatarUrl: user.avatarUrl
+        avatarUrl: user.avatarUrl || ''
       }
     });
   } catch (error) {
@@ -567,8 +604,8 @@ const forgotPassword = async (req, res, next) => {
         });
         await newOTP.save();
 
-        // Send email
-        await sendOTP(cleanEmail, otpCode, 'password_reset');
+        // Send email (never block response if SMTP hangs)
+        await dispatchOtpEmailSafely(cleanEmail, otpCode, 'password_reset');
         issuedOtp = true;
       }
     }

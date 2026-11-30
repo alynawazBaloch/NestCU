@@ -970,41 +970,41 @@ const handleAvatarUpload = async (req, res) => {
     }
 
     const user = await User.findById(req.user._id);
-    const previousAvatarUrl = user?.avatarUrl;
+    if (!user) {
+      return res.status(404).json({ error: 'User not found.' });
+    }
+    const previousAvatarUrl = user.avatarUrl;
 
     // Upload new avatar to Cloudinary first (with square face-detection crop) before removing old asset
-    let url = await uploadImageBuffer(uploadedFile.buffer, {
+    const url = await uploadImageBuffer(uploadedFile.buffer, {
       folder: 'nestcu/avatars',
+      resource_type: 'image',
       transformation: [
         { width: 400, height: 400, crop: 'fill', gravity: 'face' }
       ]
     });
 
-    if (process.env.NODE_ENV === 'production' && (!url || !url.startsWith('https://res.cloudinary.com/'))) {
+    if (!url || typeof url !== 'string' || !/^https:\/\//i.test(url)) {
       return res.status(502).json({ error: 'Avatar upload did not return a permanent Cloudinary URL.' });
     }
 
-    if (url && url.startsWith('/uploads/')) {
-      const host = req.get('host');
-      url = `${req.protocol}://${host}${url}`;
-    }
-
-    if (user) {
-      user.avatarUrl = url;
-      await user.save();
-    }
+    const sanitizedUser = await User.findByIdAndUpdate(
+      req.user._id,
+      { $set: { avatarUrl: url } },
+      { new: true }
+    ).select('-passwordHash');
 
     if (previousAvatarUrl && previousAvatarUrl !== url) {
       await deleteCloudinaryImage(previousAvatarUrl).catch(() => {});
     }
 
-    const sanitizedUser = user
-      ? await User.findById(req.user._id).select('-passwordHash')
-      : null;
-
     res.status(200).json({ url, avatarUrl: url, user: sanitizedUser });
   } catch (err) {
-    if (err.message && err.message.includes('Invalid')) {
+    if (err.code === 'CLOUDINARY_NOT_CONFIGURED' || err.status === 500) {
+      console.error('Cloudinary configuration error during avatar upload:', err.detail || err.message);
+      return res.status(500).json({ error: 'Image storage (Cloudinary) is not configured on server' });
+    }
+    if (err.message === 'Invalid image buffer provided' || err.message === 'Invalid file type') {
       return res.status(400).json({ error: 'Invalid file provided' });
     }
     console.error('Photo upload error:', err);

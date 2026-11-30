@@ -183,16 +183,23 @@ export default function RegisterScreen({ navigation }) {
     } catch (error) {
       setLoading(false);
       const status = error.response ? error.response.status : null;
-      const errorMsg = error.response?.data?.error || 
-        (!error.response ? 'Cannot connect to NestCU server. Check network connection.' : 'Something went wrong. Please try again.');
+      const isTimeout = error.code === 'ECONNABORTED' || /timeout/i.test(error.message || '');
+      const serverMsg = error.response?.data?.message || error.response?.data?.error;
+      const errorMsg =
+        serverMsg ||
+        (!error.response
+          ? isTimeout
+            ? 'Server is taking longer than expected to respond (it may be waking up). Please try again.'
+            : 'Cannot connect to NestCU server. Check network connection.'
+          : 'Something went wrong. Please try again.');
 
       if (status === 409) {
-        toastRef.current.show("An account with this email already exists. Heading to Login...", "warning");
+        toastRef.current.show(serverMsg || "An account with this email already exists. Heading to Login...", "warning");
         setTimeout(() => {
           navigation.navigate('Login', { email: cleanEmail });
         }, 1200);
       } else if (status === 403) {
-        toastRef.current.show(error.response?.data?.error || "Only COMSATS Attock students can register", "error");
+        toastRef.current.show(serverMsg || "Only COMSATS Attock students can register", "error");
       } else {
         toastRef.current.show(errorMsg, "error");
       }

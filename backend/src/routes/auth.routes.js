@@ -147,6 +147,7 @@ router.get('/config', configLimiter, getAuthConfig);
 router.post('/refresh-token', refreshTokenLimiter, refreshToken);
 router.post('/logout', logoutLimiter, logout);
 router.get('/verify-token', verifyTokenLimiter, protect, verifyToken);
+router.get('/me', verifyTokenLimiter, protect, verifyToken);
 router.post('/logout-all', logoutLimiter, protect, logoutAll);
 
 // Sensitive routes with strict (IP + email) and account-wide brute-force limits
