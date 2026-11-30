@@ -7,7 +7,7 @@ import { navigationRef, resetTo } from './navigationRef';
 
 // Current host machine IP on local Wi-Fi network (fallback)
 const LOCAL_WIFI_IP = '192.168.100.12';
-const DEFAULT_RENDER_URL = 'https://nestcu.onrender.com';
+const DEFAULT_RENDER_URL = 'https://nestcu.onrender.com/api';
 
 const isExpoTunnelHost = (host) => Boolean(host && /\.(expo\.app|exp\.direct)$/i.test(host));
 
@@ -99,7 +99,7 @@ const resolveMediaUrl = (url) => {
 
 const api = axios.create({
   baseURL: API_URL,
-  timeout: 45000,
+  timeout: 60000,
   headers: {
     'Content-Type': 'application/json',
   },
@@ -124,8 +124,8 @@ api.interceptors.request.use(
         delete config.headers['content-type'];
       }
       config.transformRequest = [(data) => data];
-      if (!config.timeout || config.timeout < 45000) {
-        config.timeout = 45000;
+      if (!config.timeout || config.timeout < 60000) {
+        config.timeout = 60000;
       }
     }
 
@@ -179,6 +179,23 @@ api.interceptors.response.use(
     const originalRequest = error.config || {};
     const requestUrl = originalRequest.url || '';
     const isAuthEndpoint = AUTH_ENDPOINTS.some((endpoint) => requestUrl.includes(endpoint));
+
+    // Automatic cold-start retry for network errors, timeouts, and Render 502/503/504 wake-up responses
+    const status = error.response?.status;
+    const isTransientWakeupError =
+      !error.response ||
+      error.code === 'ECONNABORTED' ||
+      status === 502 ||
+      status === 503 ||
+      status === 504;
+    const skipColdStartRetry = Boolean(originalRequest?.headers?.['X-Skip-Cold-Start-Retry']);
+    const retryCount = originalRequest._coldStartRetryCount || 0;
+
+    if (isTransientWakeupError && !skipColdStartRetry && retryCount < 2 && originalRequest.url) {
+      originalRequest._coldStartRetryCount = retryCount + 1;
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      return api(originalRequest);
+    }
 
     if (error.response && error.response.status === 401 && !isAuthEndpoint) {
       const errorCode = error.response.data?.code;

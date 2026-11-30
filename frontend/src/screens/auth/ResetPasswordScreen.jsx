@@ -8,7 +8,7 @@ import {
   Platform,
   TouchableOpacity
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, { FadeInDown } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';
 import { colors, typography, spacing, radii, shadows } from '../../theme';
@@ -20,6 +20,7 @@ import api from '../../utils/api';
 import Svg, { Path, Circle } from 'react-native-svg';
 
 export default function ResetPasswordScreen({ route, navigation }) {
+  const insets = useSafeAreaInsets();
   const { email = '', otp = '', resetToken = '' } = route.params || {};
   const toastRef = useRef(null);
   const [newPassword, setNewPassword] = useState('');
@@ -126,19 +127,23 @@ export default function ResetPasswordScreen({ route, navigation }) {
   };
 
   return (
-    <KeyboardAvoidingView 
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-      style={styles.container}
-    >
-      <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        style={styles.safeArea}
+      >
         <View style={styles.header}>
           <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backBtn}>
             <Feather name="arrow-left" size={24} color={colors.text} />
           </TouchableOpacity>
         </View>
 
-        <ScrollView 
-          contentContainerStyle={styles.scrollContainer}
+        <ScrollView
+          contentContainerStyle={[
+            styles.scrollContainer,
+            { paddingBottom: Math.max(insets.bottom + 24, 36) },
+          ]}
+          keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
           <Animated.View entering={FadeInDown.springify()} style={styles.formContainer}>
@@ -228,7 +233,7 @@ export default function ResetPasswordScreen({ route, navigation }) {
             />
           </Animated.View>
         </ScrollView>
-      </SafeAreaView>
+      </KeyboardAvoidingView>
 
       {/* Success Lottie animation popup */}
       {showSuccessAnim && (
@@ -242,7 +247,7 @@ export default function ResetPasswordScreen({ route, navigation }) {
 
       {/* Toast notifications */}
       <Toast ref={toastRef} />
-    </KeyboardAvoidingView>
+    </SafeAreaView>
   );
 }
 

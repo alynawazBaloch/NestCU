@@ -12,6 +12,7 @@ import { TabBarScrollProvider } from './src/context/TabBarScrollContext';
 import { navigationRef } from './src/utils/navigationRef';
 import { setupPushNotificationListeners } from './src/utils/pushNotifications';
 import AppConfigGate from './src/components/system/AppConfigGate';
+import api from './src/utils/api';
 
 export default function App() {
   const [fontsLoaded] = useFonts({
@@ -23,6 +24,17 @@ export default function App() {
   });
 
   useEffect(() => {
+    // Warm up Render backend on startup so cold starts finish before login/register
+    api
+      .get('/health', {
+        timeout: 60000,
+        headers: {
+          'X-Skip-Auth-Redirect': 'true',
+          'X-Skip-Cold-Start-Retry': 'true',
+        },
+      })
+      .catch(() => {});
+
     const cleanup = setupPushNotificationListeners();
     return () => {
       if (cleanup) cleanup();

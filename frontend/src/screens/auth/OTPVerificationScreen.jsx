@@ -6,11 +6,13 @@ import {
   TextInput,
   TouchableOpacity,
   Keyboard,
+  KeyboardAvoidingView,
+  ScrollView,
   TouchableWithoutFeedback,
   Linking,
   Platform
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, { useSharedValue, useAnimatedStyle, withTiming, FadeInDown } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';
 import { colors, typography, spacing, radii } from '../../theme';
@@ -23,6 +25,7 @@ import api from '../../utils/api';
 import Svg, { Path, Circle } from 'react-native-svg';
 
 export default function OTPVerificationScreen({ route, navigation }) {
+  const insets = useSafeAreaInsets();
   const { purpose = 'registration' } = route.params || {};
   const { pendingEmail, setAuth } = useAuthStore();
   const email = pendingEmail || route.params?.email || '';
@@ -179,16 +182,28 @@ export default function OTPVerificationScreen({ route, navigation }) {
   };
 
   return (
-    <SafeAreaView style={styles.container}>
-      {/* Back arrow */}
-      <View style={styles.header}>
-        <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backBtn}>
-          <Feather name="arrow-left" size={24} color={colors.text} />
-        </TouchableOpacity>
-      </View>
+    <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        style={{ flex: 1 }}
+      >
+        {/* Back arrow */}
+        <View style={styles.header}>
+          <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backBtn}>
+            <Feather name="arrow-left" size={24} color={colors.text} />
+          </TouchableOpacity>
+        </View>
 
-      <TouchableWithoutFeedback onPress={Keyboard.dismiss} accessible={false}>
-        <View style={styles.content}>
+        <ScrollView
+          contentContainerStyle={[
+            styles.content,
+            { paddingBottom: Math.max(insets.bottom + 24, 36) },
+          ]}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
+          <TouchableWithoutFeedback onPress={Keyboard.dismiss} accessible={false}>
+            <View style={{ width: '100%', alignItems: 'center' }}>
           {/* Logo */}
           <View style={styles.logoContainer}>
             <Svg width={40} height={40} viewBox="0 0 100 100" fill="none">
@@ -281,8 +296,10 @@ export default function OTPVerificationScreen({ route, navigation }) {
           <TouchableOpacity style={styles.goBackLink} onPress={() => navigation.goBack()}>
             <Text style={styles.goBackText}>Wrong email? Change email.</Text>
           </TouchableOpacity>
-        </View>
-      </TouchableWithoutFeedback>
+            </View>
+          </TouchableWithoutFeedback>
+        </ScrollView>
+      </KeyboardAvoidingView>
 
       {/* Success Lottie animation popup */}
       {showSuccessAnim && (
@@ -318,7 +335,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   content: {
-    flex: 1,
+    flexGrow: 1,
     paddingHorizontal: spacing.xxl,
     justifyContent: 'center',
     alignItems: 'center',

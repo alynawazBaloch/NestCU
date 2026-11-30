@@ -28,7 +28,13 @@ export default function AppConfigGate({ children }) {
   const checkAppConfig = async () => {
     try {
       setChecking(true);
-      const res = await api.get('/app-config', { timeout: 6000 });
+      const res = await api.get('/app-config', {
+        timeout: 6000,
+        headers: {
+          'X-Skip-Auth-Redirect': 'true',
+          'X-Skip-Cold-Start-Retry': 'true',
+        },
+      });
       setConfig(res.data);
     } catch (err) {
       // In case of network errors during check, proceed gracefully to allow offline cached experiences

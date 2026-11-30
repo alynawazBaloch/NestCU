@@ -9,6 +9,7 @@ import {
   TouchableOpacity,
   Alert 
 } from 'react-native';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, { FadeInDown } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';
 import * as LocalAuthentication from 'expo-local-authentication';
@@ -23,6 +24,7 @@ import { getToken, deleteToken } from '../../utils/secureStore';
 import Svg, { Path, Circle } from 'react-native-svg';
 
 export default function LoginScreen({ navigation, route }) {
+  const insets = useSafeAreaInsets();
   const { setAuth, setPendingEmail } = useAuthStore();
   const toastRef = useRef(null);
   
@@ -252,15 +254,20 @@ export default function LoginScreen({ navigation, route }) {
   };
 
   return (
-    <KeyboardAvoidingView 
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      keyboardVerticalOffset={Platform.OS === 'ios' ? 40 : 0}
-      style={styles.container}
-    >
-      <ScrollView 
-        contentContainerStyle={styles.scrollContainer}
-        showsVerticalScrollIndicator={false}
+    <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? 40 : 0}
+        style={styles.container}
       >
+        <ScrollView
+          contentContainerStyle={[
+            styles.scrollContainer,
+            { paddingBottom: Math.max(insets.bottom + 24, 36) },
+          ]}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
         <Animated.View entering={FadeInDown.springify()} style={styles.formContainer}>
           {/* Logo */}
           <View style={styles.logoContainer}>
@@ -370,7 +377,8 @@ export default function LoginScreen({ navigation, route }) {
 
       {/* Toast notifications */}
       <Toast ref={toastRef} />
-    </KeyboardAvoidingView>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
   );
 }
 

@@ -9,6 +9,7 @@ import {
   TouchableOpacity,
   Pressable
 } from 'react-native';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, { FadeInDown } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';
 import { colors, typography, spacing, radii, shadows } from '../../theme';
@@ -25,6 +26,7 @@ const generalEmailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const campusEmailRegex = /^(fa|sp)\d{2}-[a-z]{2,5}-\d{3}@cuiatk\.edu\.pk$/i;
 
 export default function RegisterScreen({ navigation }) {
+  const insets = useSafeAreaInsets();
   const { setPendingEmail } = useAuthStore();
   const toastRef = useRef(null);
   const deptSheetRef = useRef(null);
@@ -201,15 +203,20 @@ export default function RegisterScreen({ navigation }) {
   const years = ['1st Year', '2nd Year', '3rd Year', '4th Year'];
 
   return (
-    <KeyboardAvoidingView 
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      keyboardVerticalOffset={Platform.OS === 'ios' ? 40 : 0}
-      style={styles.container}
-    >
-      <ScrollView 
-        contentContainerStyle={styles.scrollContainer}
-        showsVerticalScrollIndicator={false}
+    <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? 40 : 0}
+        style={styles.container}
       >
+        <ScrollView
+          contentContainerStyle={[
+            styles.scrollContainer,
+            { paddingBottom: Math.max(insets.bottom + 24, 36) },
+          ]}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
         <Animated.View entering={FadeInDown.springify()} style={styles.formContainer}>
           {/* Logo */}
           <View style={styles.logoContainer}>
@@ -431,7 +438,8 @@ export default function RegisterScreen({ navigation }) {
 
       {/* Toast popup */}
       <Toast ref={toastRef} />
-    </KeyboardAvoidingView>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
   );
 }
 

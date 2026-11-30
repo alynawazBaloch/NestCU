@@ -8,7 +8,7 @@ import {
   Platform,
   TouchableOpacity
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, { FadeInDown } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';
 import { colors, typography, spacing, radii, shadows } from '../../theme';
@@ -22,6 +22,7 @@ const generalEmailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const campusEmailRegex = /^(fa|sp)\d{2}-[a-z]{2,5}-\d{3}@cuiatk\.edu\.pk$/i;
 
 export default function ForgotPasswordScreen({ navigation }) {
+  const insets = useSafeAreaInsets();
   const toastRef = useRef(null);
   const [email, setEmail] = useState('');
   const [emailError, setEmailError] = useState('');
@@ -77,19 +78,23 @@ export default function ForgotPasswordScreen({ navigation }) {
   };
 
   return (
-    <KeyboardAvoidingView 
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-      style={styles.container}
-    >
-      <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        style={styles.safeArea}
+      >
         <View style={styles.header}>
           <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backBtn}>
             <Feather name="arrow-left" size={24} color={colors.text} />
           </TouchableOpacity>
         </View>
 
-        <ScrollView 
-          contentContainerStyle={styles.scrollContainer}
+        <ScrollView
+          contentContainerStyle={[
+            styles.scrollContainer,
+            { paddingBottom: Math.max(insets.bottom + 24, 36) },
+          ]}
+          keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
           <Animated.View entering={FadeInDown.springify()} style={styles.formContainer}>
@@ -142,11 +147,11 @@ export default function ForgotPasswordScreen({ navigation }) {
             />
           </Animated.View>
         </ScrollView>
-      </SafeAreaView>
+      </KeyboardAvoidingView>
 
       {/* Toast notifications */}
       <Toast ref={toastRef} />
-    </KeyboardAvoidingView>
+    </SafeAreaView>
   );
 }
 
