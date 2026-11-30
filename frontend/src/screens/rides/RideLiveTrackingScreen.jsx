@@ -28,8 +28,7 @@ import Animated, {
   Easing,
 } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';
-import MapView, { Marker, Polyline } from '../../components/maps/AppMapView';
-import { PROVIDER_GOOGLE } from 'react-native-maps';
+import NestCUMap from '../../components/common/NestCUMap';
 import MapErrorBoundary from '../../components/maps/MapErrorBoundary';
 import * as Location from 'expo-location';
 import {
@@ -125,6 +124,7 @@ export default function RideLiveTrackingScreen({ route, navigation }) {
   const [isLocationStale, setIsLocationStale] = useState(false);
   const [isSheetExpanded, setIsSheetExpanded] = useState(false);
   const [hasLocationPermission, setHasLocationPermission] = useState(false);
+  const [userLocation, setUserLocation] = useState(null);
   const [mapRegion, setMapRegion] = useState(CAMPUS_DEFAULT_REGION);
 
   useEffect(() => {
@@ -135,6 +135,7 @@ export default function RideLiveTrackingScreen({ route, navigation }) {
         onLastKnownPosition: (lastCoords) => {
           if (!active) return;
           setHasLocationPermission(true);
+          setUserLocation({ latitude: lastCoords.latitude, longitude: lastCoords.longitude });
           const fastReg = {
             latitude: lastCoords.latitude,
             longitude: lastCoords.longitude,
@@ -148,6 +149,7 @@ export default function RideLiveTrackingScreen({ route, navigation }) {
       if (!active) return;
       setHasLocationPermission(Boolean(res.granted));
       if (!res.isFallback && isValidCoordPair(res.coords?.latitude, res.coords?.longitude)) {
+        setUserLocation({ latitude: res.coords.latitude, longitude: res.coords.longitude });
         const gpsReg = {
           latitude: res.coords.latitude,
           longitude: res.coords.longitude,
@@ -694,87 +696,78 @@ export default function RideLiveTrackingScreen({ route, navigation }) {
     <View style={styles.container}>
       <StatusBar translucent backgroundColor="transparent" barStyle="light-content" />
 
-      {/* Edge-to-Edge MapView inside explicit-height parent */}
+      {/* Edge-to-Edge OpenStreetMap WebView inside explicit-height parent */}
       <View style={styles.mapContainer}>
         <MapErrorBoundary
           fallbackTitle="Live Navigation Map Unavailable"
           fallbackCoords={{ latitude: fromLat, longitude: fromLng }}
           style={StyleSheet.absoluteFillObject}
         >
-          <MapView
+          <NestCUMap
             ref={mapRef}
+            center={{ latitude: activeRegion.latitude, longitude: activeRegion.longitude }}
+            zoom={16}
+            height="100%"
             style={StyleSheet.absoluteFillObject}
-            provider={PROVIDER_GOOGLE}
-            initialRegion={CAMPUS_DEFAULT_REGION}
-            region={activeRegion}
-            showsUserLocation={hasLocationPermission}
-            showsMyLocationButton={hasLocationPermission}
-            onRegionChangeComplete={(r) => {
-              if (isValidCoordPair(r?.latitude, r?.longitude)) {
-                setMapRegion(r);
-              }
-            }}
-            onTouchStart={() => setIsAutoFollowing(false)}
-            onPanDrag={() => setIsAutoFollowing(false)}
-          >
-            {/* Origin / Pickup Pin */}
-            <Marker
-              coordinate={{ latitude: fromLat, longitude: fromLng }}
-              title="Pickup"
-              description={typeof ride?.from === 'object' ? ride.from.address : String(ride?.from || CAMPUS_DEFAULT_COORDS.address)}
-            >
-              <View style={[styles.destinationPin, { backgroundColor: colors.accent }]}>
-                <Feather name="map-pin" size={16} color="#FFFFFF" />
-              </View>
-            </Marker>
-
-            {/* Destination Pin */}
-            <Marker
-              coordinate={{ latitude: toLat, longitude: toLng }}
-              title="Destination"
-              description={typeof ride?.to === 'object' ? ride.to.address : String(ride?.to || CAMPUS_DEFAULT_COORDS.address)}
-            >
-              <View style={styles.destinationPin}>
-                <Feather name="flag" size={16} color="#FFFFFF" />
-              </View>
-            </Marker>
-
-          {/* Animated Live Moving Car Marker */}
-          {driverLiveLocation && (
-            <Marker
-              coordinate={{
-                latitude: driverLiveLocation.latitude,
-                longitude: driverLiveLocation.longitude,
-              }}
-              anchor={{ x: 0.5, y: 0.5 }}
-              title="Driver"
-              description={
-                etaInfo
-                  ? `${etaInfo.formattedDistance} · ETA ${etaInfo.formattedEta}`
-                  : 'En route'
-              }
-            >
-              <Animated.View style={[styles.movingCarPin, animatedCarStyle]}>
-                <Feather name="navigation" size={18} color="#FFFFFF" />
-              </Animated.View>
-            </Marker>
-          )}
-
-          {/* Polyline Route */}
-            <Polyline
-              coordinates={[
-                driverLiveLocation
-                  ? {
+            userLocation={hasLocationPermission ? userLocation : null}
+            centerButtonStyle={{ top: insets.top + 60, right: 16, bottom: undefined }}
+            markers={[
+              {
+                id: 'pickup',
+                latitude: fromLat,
+                longitude: fromLng,
+                title: 'Pickup',
+                description: typeof ride?.from === 'object' ? ride.from.address : String(ride?.from || CAMPUS_DEFAULT_COORDS.address),
+                color: '#10B981',
+                label: 'Pickup',
+              },
+              {
+                id: 'destination',
+                latitude: toLat,
+                longitude: toLng,
+                title: 'Destination',
+                description: typeof ride?.to === 'object' ? ride.to.address : String(ride?.to || CAMPUS_DEFAULT_COORDS.address),
+                color: '#EF4444',
+                label: 'Drop-off',
+              },
+              ...(driverLiveLocation
+                ? [
+                    {
+                      id: 'driver',
                       latitude: driverLiveLocation.latitude,
                       longitude: driverLiveLocation.longitude,
-                    }
-                  : { latitude: fromLat, longitude: fromLng },
-                { latitude: toLat, longitude: toLng },
-              ]}
-              strokeColor={colors.primary}
-              strokeWidth={5}
-            />
-          </MapView>
+                      title: 'Driver',
+                      description: etaInfo
+                        ? `${etaInfo.formattedDistance} · ETA ${etaInfo.formattedEta}`
+                        : 'En route',
+                      color: colors.primary,
+                      label: 'Driver',
+                    },
+                  ]
+                : []),
+            ]}
+            routeCoordinates={[
+              driverLiveLocation
+                ? {
+                    latitude: driverLiveLocation.latitude,
+                    longitude: driverLiveLocation.longitude,
+                  }
+                : { latitude: fromLat, longitude: fromLng },
+              { latitude: toLat, longitude: toLng },
+            ]}
+            routeColor={colors.primary}
+            routeWeight={5}
+            onMapInteractionStart={() => setIsAutoFollowing(false)}
+            onRegionChangeComplete={(r) => {
+              if (isValidCoordPair(r?.latitude, r?.longitude)) {
+                setMapRegion((prev) => ({
+                  ...prev,
+                  latitude: r.latitude,
+                  longitude: r.longitude,
+                }));
+              }
+            }}
+          />
         </MapErrorBoundary>
       </View>
 

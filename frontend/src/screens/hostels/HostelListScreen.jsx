@@ -12,8 +12,7 @@ import {
   Image
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import MapView, { Marker } from '../../components/maps/AppMapView';
-import { PROVIDER_GOOGLE } from 'react-native-maps';
+import NestCUMap from '../../components/common/NestCUMap';
 import MapErrorBoundary from '../../components/maps/MapErrorBoundary';
 import {
   CAMPUS_DEFAULT_COORDS,
@@ -46,6 +45,7 @@ export default function HostelListScreen({ navigation }) {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [hasLocationPermission, setHasLocationPermission] = useState(false);
+  const [userLocation, setUserLocation] = useState(null);
   const [mapRegion, setMapRegion] = useState(CAMPUS_DEFAULT_REGION);
 
   // Selected Pin for Map View Preview
@@ -64,6 +64,7 @@ export default function HostelListScreen({ navigation }) {
             longitudeDelta: 0.02,
           };
           setHasLocationPermission(true);
+          setUserLocation({ latitude: lastCoords.latitude, longitude: lastCoords.longitude });
           setMapRegion(next);
           mapRef.current?.animateToRegion?.(next, 400);
         },
@@ -71,6 +72,7 @@ export default function HostelListScreen({ navigation }) {
       if (!active) return;
       setHasLocationPermission(Boolean(res.granted));
       if (!res.isFallback && isValidCoordPair(res.coords?.latitude, res.coords?.longitude)) {
+        setUserLocation({ latitude: res.coords.latitude, longitude: res.coords.longitude });
         const next = {
           latitude: res.coords.latitude,
           longitude: res.coords.longitude,
@@ -278,52 +280,58 @@ export default function HostelListScreen({ navigation }) {
       {viewMode === 'map' ? (
         <View style={styles.mapContainer}>
           <MapErrorBoundary fallbackTitle="Hostels Map Unavailable" fallbackCoords={CUI_COORDS}>
-            <MapView
-              ref={mapRef}
-              provider={PROVIDER_GOOGLE}
-              style={StyleSheet.absoluteFillObject}
-              initialRegion={CAMPUS_DEFAULT_REGION}
-              region={mapRegion}
-              showsUserLocation={hasLocationPermission}
-              showsMyLocationButton={hasLocationPermission}
-              onRegionChangeComplete={(r) => setMapRegion(r)}
-              onPress={() => setSelectedHostelPin(null)}
-            >
-              {/* Campus Landmark Marker */}
-              <Marker coordinate={CUI_COORDS} title="COMSATS University Attock Campus">
-                <View style={styles.campusMarker}>
-                  <Feather name="award" size={16} color="#FFFFFF" />
-                </View>
-              </Marker>
+            {(() => {
+              const hostelMarkers = [
+                {
+                  id: 'campus-cui',
+                  latitude: CUI_COORDS.latitude,
+                  longitude: CUI_COORDS.longitude,
+                  title: 'COMSATS University Attock Campus',
+                  color: '#10B981',
+                  label: 'CUI Campus',
+                },
+                ...hostels
+                  .filter((item) => isValidCoordPair(item.coordinates?.lat, item.coordinates?.lng))
+                  .map((item) => ({
+                    id: item._id,
+                    latitude: item.coordinates.lat,
+                    longitude: item.coordinates.lng,
+                    title: item.name,
+                    description: `PKR ${item.pricePerMonth?.toLocaleString() || '0'}/mo`,
+                    color: getGenderColor(item.genderPolicy),
+                    label: `PKR ${Math.round((item.pricePerMonth || 0) / 1000)}k`,
+                  })),
+              ];
 
-              {/* Hostel Markers */}
-              {hostels.map((item) => {
-                const coords = isValidCoordPair(item.coordinates?.lat, item.coordinates?.lng)
-                  ? { latitude: item.coordinates.lat, longitude: item.coordinates.lng }
-                  : null;
-                if (!coords) return null;
+              const activeCenter = isValidCoordPair(mapRegion?.latitude, mapRegion?.longitude)
+                ? { latitude: mapRegion.latitude, longitude: mapRegion.longitude }
+                : CUI_COORDS;
 
-                const pinColor = getGenderColor(item.genderPolicy);
-                const isSelected = selectedHostelPin?._id === item._id;
-
-                return (
-                  <Marker
-                    key={item._id}
-                    coordinate={coords}
-                    onPress={() => handlePinPress(item)}
-                  >
-                    <View style={[
-                      styles.hostelPin, 
-                      { backgroundColor: pinColor },
-                      isSelected && styles.hostelPinSelected
-                    ]}>
-                      <Feather name="home" size={13} color="#FFFFFF" />
-                      <Text style={styles.hostelPinPrice}>PKR {Math.round((item.pricePerMonth || 0) / 1000)}k</Text>
-                    </View>
-                  </Marker>
-                );
-              })}
-            </MapView>
+              return (
+                <NestCUMap
+                  ref={mapRef}
+                  center={activeCenter}
+                  zoom={14}
+                  height="100%"
+                  style={StyleSheet.absoluteFillObject}
+                  markers={hostelMarkers}
+                  userLocation={hasLocationPermission ? userLocation : null}
+                  onMarkerPress={(markerId) => {
+                    const matched = hostels.find((h) => h._id === markerId);
+                    if (matched) handlePinPress(matched);
+                  }}
+                  onRegionChangeComplete={(r) => {
+                    if (isValidCoordPair(r?.latitude, r?.longitude)) {
+                      setMapRegion((prev) => ({
+                        ...prev,
+                        latitude: r.latitude,
+                        longitude: r.longitude,
+                      }));
+                    }
+                  }}
+                />
+              );
+            })()}
           </MapErrorBoundary>
 
           {/* Map Legend */}

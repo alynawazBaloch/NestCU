@@ -16,6 +16,7 @@ import { colors, typography, spacing, radii, shadows } from '../../theme';
 import AnimatedInput from '../../components/animated/AnimatedInput';
 import AnimatedButton from '../../components/animated/AnimatedButton';
 import LocationPicker from '../../components/maps/LocationPicker';
+import NestCUMap from '../../components/common/NestCUMap';
 import Toast from '../../components/animated/Toast';
 import api from '../../utils/api';
 import { CAMPUS_DEFAULT_COORDS } from '../../utils/locationHelper';
@@ -355,6 +356,30 @@ export default function AddHostelListingScreen({ route, navigation }) {
                     : 'Tap to pinpoint hostel on Attock map'}
                 </Text>
               </TouchableOpacity>
+              <View style={{ height: 190, borderRadius: 16, overflow: 'hidden', borderWidth: 1, borderColor: '#E2E8F0', marginBottom: spacing.sm }}>
+                <NestCUMap
+                  center={{
+                    latitude: coordinates?.lat || CUI_COORDS.lat,
+                    longitude: coordinates?.lng || CUI_COORDS.lng,
+                  }}
+                  zoom={15}
+                  height={190}
+                  interactive={true}
+                  markers={[
+                    {
+                      id: 'hostel-pin',
+                      latitude: coordinates?.lat || CUI_COORDS.lat,
+                      longitude: coordinates?.lng || CUI_COORDS.lng,
+                      title: name || 'Hostel Location',
+                      color: colors.primary,
+                      label: 'Hostel',
+                    },
+                  ]}
+                  onLocationSelect={({ latitude, longitude }) => {
+                    handleLocationSelect({ lat: latitude, lng: longitude });
+                  }}
+                />
+              </View>
               <LocationPicker
                 visible={showLocationPicker}
                 onClose={() => setShowLocationPicker(false)}

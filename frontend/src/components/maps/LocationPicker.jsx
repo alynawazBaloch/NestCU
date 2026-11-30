@@ -11,8 +11,7 @@ import {
   Dimensions,
   Platform
 } from 'react-native';
-import MapView, { Marker } from './AppMapView';
-import { PROVIDER_GOOGLE } from 'react-native-maps';
+import NestCUMap from '../common/NestCUMap';
 import MapErrorBoundary from './MapErrorBoundary';
 import * as Location from 'expo-location';
 import {
@@ -51,6 +50,7 @@ export default function LocationPicker({
   const [geocoding, setGeocoding] = useState(false);
   const [suggestions, setSuggestions] = useState([]);
   const [permissionDenied, setPermissionDenied] = useState(false);
+  const [userLocation, setUserLocation] = useState(null);
   
   const hasInitialValidCoords = isValidCoordPair(initialLocation?.lat, initialLocation?.lng);
 
@@ -85,20 +85,25 @@ export default function LocationPicker({
           accuracy: Location.Accuracy.Balanced,
           timeoutMs: 8000,
           onLastKnownPosition: (lastCoords) => {
-            if (!active || hasInitialValidCoords) return;
+            if (!active) return;
+            setPermissionDenied(false);
+            setUserLocation({ latitude: lastCoords.latitude, longitude: lastCoords.longitude });
+            if (hasInitialValidCoords) return;
             const fastReg = {
               latitude: lastCoords.latitude,
               longitude: lastCoords.longitude,
               latitudeDelta: 0.015,
               longitudeDelta: 0.015,
             };
-            setPermissionDenied(false);
             setRegion(fastReg);
             mapRef.current?.animateToRegion?.(fastReg, 350);
           },
         });
         if (!active) return;
         setPermissionDenied(!res.granted);
+        if (!res.isFallback && isValidCoordPair(res.coords?.latitude, res.coords?.longitude)) {
+          setUserLocation({ latitude: res.coords.latitude, longitude: res.coords.longitude });
+        }
         if (!hasInitialValidCoords) {
           const validCoords = isValidCoordPair(res.coords?.latitude, res.coords?.longitude)
             ? res.coords
@@ -322,21 +327,37 @@ export default function LocationPicker({
                 onClose();
               }}
             >
-              <MapView
+              <NestCUMap
                 ref={mapRef}
-                provider={PROVIDER_GOOGLE}
+                center={{ latitude: region.latitude, longitude: region.longitude }}
+                zoom={15}
+                height="100%"
                 style={StyleSheet.absoluteFillObject}
-                initialRegion={region}
-                region={region}
-                showsUserLocation={!permissionDenied}
-                showsMyLocationButton={!permissionDenied}
+                interactive={true}
+                userLocation={!permissionDenied ? userLocation : null}
+                centerButtonStyle={{ bottom: 136, right: 16 }}
+                markers={[
+                  {
+                    id: 'selected-pin',
+                    latitude: region.latitude,
+                    longitude: region.longitude,
+                    title: selectedLoc.address || 'Selected Location',
+                    color: colors.primary,
+                    label: 'Selected',
+                  },
+                ]}
+                onLocationSelect={({ latitude, longitude }) => {
+                  const nextReg = {
+                    latitude,
+                    longitude,
+                    latitudeDelta: region.latitudeDelta || 0.015,
+                    longitudeDelta: region.longitudeDelta || 0.015,
+                  };
+                  handleRegionChangeComplete(nextReg);
+                  mapRef.current?.animateToRegion?.(nextReg, 350);
+                }}
                 onRegionChangeComplete={handleRegionChangeComplete}
-              >
-                <Marker
-                  coordinate={{ latitude: region.latitude, longitude: region.longitude }}
-                  title={selectedLoc.address || 'Selected Location'}
-                />
-              </MapView>
+              />
             </MapErrorBoundary>
 
             {permissionDenied && (

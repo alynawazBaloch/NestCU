@@ -21,8 +21,7 @@ import FilterChip from '../../components/animated/FilterChip';
 import SkeletonShimmer from '../../components/animated/SkeletonShimmer';
 import AnimatedButton from '../../components/animated/AnimatedButton';
 import Toast from '../../components/animated/Toast';
-import MapView, { Marker, Polyline } from '../../components/maps/AppMapView';
-import { PROVIDER_GOOGLE } from 'react-native-maps';
+import NestCUMap from '../../components/common/NestCUMap';
 import * as Location from 'expo-location';
 import MapErrorBoundary from '../../components/maps/MapErrorBoundary';
 import {
@@ -56,6 +55,7 @@ export default function RidesHomeScreen({ navigation }) {
   const [selectedRidePreview, setSelectedRidePreview] = useState(null);
   const [frequentRoutes, setFrequentRoutes] = useState(DEFAULT_FREQUENT_ROUTES);
   const [hasLocationPermission, setHasLocationPermission] = useState(false);
+  const [userLocation, setUserLocation] = useState(null);
   const [mapRegion, setMapRegion] = useState(CAMPUS_DEFAULT_REGION);
 
   useEffect(() => {
@@ -66,6 +66,7 @@ export default function RidesHomeScreen({ navigation }) {
         onLastKnownPosition: (lastCoords) => {
           if (!active) return;
           setHasLocationPermission(true);
+          setUserLocation({ latitude: lastCoords.latitude, longitude: lastCoords.longitude });
           const fastReg = {
             latitude: lastCoords.latitude,
             longitude: lastCoords.longitude,
@@ -79,6 +80,7 @@ export default function RidesHomeScreen({ navigation }) {
       if (!active) return;
       setHasLocationPermission(Boolean(res.granted));
       if (!res.isFallback && isValidCoordPair(res.coords?.latitude, res.coords?.longitude)) {
+        setUserLocation({ latitude: res.coords.latitude, longitude: res.coords.longitude });
         const gpsReg = {
           latitude: res.coords.latitude,
           longitude: res.coords.longitude,
@@ -387,67 +389,85 @@ export default function RidesHomeScreen({ navigation }) {
           ) : viewMode === 'map' ? (
             <View style={styles.mapContainer}>
               <MapErrorBoundary fallbackTitle="Rides Map Unavailable" fallbackCoords={CAMPUS_DEFAULT_COORDS}>
-                <MapView
-                  ref={mapRef}
-                  style={StyleSheet.absoluteFillObject}
-                  provider={PROVIDER_GOOGLE}
-                  initialRegion={CAMPUS_DEFAULT_REGION}
-                  region={isValidCoordPair(mapRegion?.latitude, mapRegion?.longitude) ? mapRegion : CAMPUS_DEFAULT_REGION}
-                  showsUserLocation={hasLocationPermission}
-                  showsMyLocationButton={hasLocationPermission}
-                  onRegionChangeComplete={(r) => {
-                    if (isValidCoordPair(r?.latitude, r?.longitude)) {
-                      setMapRegion(r);
-                    }
-                  }}
-                >
-                  {rides.map((item, idx) => {
-                    const lat = (typeof item.from === 'object' && item.from?.lat) ? item.from.lat : CAMPUS_DEFAULT_COORDS.latitude + (idx * 0.003);
-                    const lng = (typeof item.from === 'object' && item.from?.lng) ? item.from.lng : CAMPUS_DEFAULT_COORDS.longitude + (idx * 0.003);
+                {(() => {
+                  const activeCenter = isValidCoordPair(mapRegion?.latitude, mapRegion?.longitude)
+                    ? { latitude: mapRegion.latitude, longitude: mapRegion.longitude }
+                    : CAMPUS_DEFAULT_COORDS;
 
-                    return (
-                      <Marker
-                        key={item._id || idx}
-                        coordinate={{ latitude: lat, longitude: lng }}
-                        onPress={() => setSelectedRidePreview(item)}
-                      >
-                        <View style={[
-                          styles.markerBubble,
-                          selectedRidePreview?._id === item._id && { backgroundColor: colors.accent, transform: [{ scale: 1.12 }] }
-                        ]}>
-                          <Feather name="navigation" size={16} color="#FFF" />
-                        </View>
-                      </Marker>
-                    );
-                  })}
+                  const rideMarkers = rides.map((item, idx) => {
+                    const lat = (typeof item.from === 'object' && item.from?.lat)
+                      ? item.from.lat
+                      : CAMPUS_DEFAULT_COORDS.latitude + idx * 0.003;
+                    const lng = (typeof item.from === 'object' && item.from?.lng)
+                      ? item.from.lng
+                      : CAMPUS_DEFAULT_COORDS.longitude + idx * 0.003;
+                    const isSel = selectedRidePreview?._id === item._id;
+                    return {
+                      id: item._id || `ride-${idx}`,
+                      latitude: lat,
+                      longitude: lng,
+                      title: item.driver?.name || 'Ride',
+                      description: typeof item.to === 'object' ? item.to?.address : String(item.to || ''),
+                      color: isSel ? '#10B981' : colors.primary,
+                      label: item.farePerSeat ? `PKR ${item.farePerSeat}` : 'Ride',
+                    };
+                  });
 
-                  {selectedRidePreview && (() => {
-                    const fromLat = (typeof selectedRidePreview.from === 'object' && selectedRidePreview.from?.lat) ? selectedRidePreview.from.lat : CAMPUS_DEFAULT_COORDS.latitude;
-                    const fromLng = (typeof selectedRidePreview.from === 'object' && selectedRidePreview.from?.lng) ? selectedRidePreview.from.lng : CAMPUS_DEFAULT_COORDS.longitude;
-                    const toLat = (typeof selectedRidePreview.to === 'object' && selectedRidePreview.to?.lat) ? selectedRidePreview.to.lat : 33.7680;
-                    const toLng = (typeof selectedRidePreview.to === 'object' && selectedRidePreview.to?.lng) ? selectedRidePreview.to.lng : 72.3650;
-                    return (
-                      <>
-                        <Polyline
-                          coordinates={[
-                            { latitude: fromLat, longitude: fromLng },
-                            { latitude: toLat, longitude: toLng },
-                          ]}
-                          strokeColor={colors.primary}
-                          strokeWidth={4}
-                        />
-                        <Marker
-                          coordinate={{ latitude: toLat, longitude: toLng }}
-                          title="Destination"
-                        >
-                          <View style={[styles.markerBubble, { backgroundColor: colors.accent }]}>
-                            <Feather name="flag" size={14} color="#FFF" />
-                          </View>
-                        </Marker>
-                      </>
-                    );
-                  })()}
-                </MapView>
+                  let routeCoords = [];
+                  if (selectedRidePreview) {
+                    const fLat = (typeof selectedRidePreview.from === 'object' && selectedRidePreview.from?.lat)
+                      ? selectedRidePreview.from.lat
+                      : CAMPUS_DEFAULT_COORDS.latitude;
+                    const fLng = (typeof selectedRidePreview.from === 'object' && selectedRidePreview.from?.lng)
+                      ? selectedRidePreview.from.lng
+                      : CAMPUS_DEFAULT_COORDS.longitude;
+                    const tLat = (typeof selectedRidePreview.to === 'object' && selectedRidePreview.to?.lat)
+                      ? selectedRidePreview.to.lat
+                      : 33.7680;
+                    const tLng = (typeof selectedRidePreview.to === 'object' && selectedRidePreview.to?.lng)
+                      ? selectedRidePreview.to.lng
+                      : 72.3650;
+                    routeCoords = [
+                      { latitude: fLat, longitude: fLng },
+                      { latitude: tLat, longitude: tLng },
+                    ];
+                    rideMarkers.push({
+                      id: 'selected-dest',
+                      latitude: tLat,
+                      longitude: tLng,
+                      title: 'Destination',
+                      color: '#EF4444',
+                      label: 'Drop-off',
+                    });
+                  }
+
+                  return (
+                    <NestCUMap
+                      ref={mapRef}
+                      center={activeCenter}
+                      zoom={14}
+                      height="100%"
+                      style={StyleSheet.absoluteFillObject}
+                      markers={rideMarkers}
+                      userLocation={hasLocationPermission ? userLocation : null}
+                      routeCoordinates={routeCoords}
+                      routeColor={colors.primary}
+                      onMarkerPress={(markerId) => {
+                        const matched = rides.find((r, idx) => (r._id || `ride-${idx}`) === markerId);
+                        if (matched) setSelectedRidePreview(matched);
+                      }}
+                      onRegionChangeComplete={(r) => {
+                        if (isValidCoordPair(r?.latitude, r?.longitude)) {
+                          setMapRegion((prev) => ({
+                            ...prev,
+                            latitude: r.latitude,
+                            longitude: r.longitude,
+                          }));
+                        }
+                      }}
+                    />
+                  );
+                })()}
               </MapErrorBoundary>
 
               {/* Map Status Badge */}

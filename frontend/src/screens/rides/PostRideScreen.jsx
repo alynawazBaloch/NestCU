@@ -16,8 +16,7 @@ import Animated, { FadeInDown, FadeOutUp } from 'react-native-reanimated';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Feather } from '@expo/vector-icons';
 import * as Location from 'expo-location';
-import { PROVIDER_GOOGLE } from 'react-native-maps';
-import MapView, { Marker, Polyline } from '../../components/maps/AppMapView';
+import NestCUMap from '../../components/common/NestCUMap';
 import MapErrorBoundary from '../../components/maps/MapErrorBoundary';
 import {
   CAMPUS_DEFAULT_COORDS,
@@ -57,6 +56,7 @@ export default function PostRideScreen({ navigation }) {
   const [showFromPicker, setShowFromPicker] = useState(false);
   const [showToPicker, setShowToPicker] = useState(false);
   const [hasLocationPermission, setHasLocationPermission] = useState(false);
+  const [userLocation, setUserLocation] = useState(null);
   const [mapRegion, setMapRegion] = useState(CAMPUS_DEFAULT_REGION);
 
   const [date, setDate] = useState('');
@@ -103,6 +103,7 @@ export default function PostRideScreen({ navigation }) {
         onLastKnownPosition: (lastCoords) => {
           if (!active) return;
           setHasLocationPermission(true);
+          setUserLocation({ latitude: lastCoords.latitude, longitude: lastCoords.longitude });
           const fastReg = {
             latitude: lastCoords.latitude,
             longitude: lastCoords.longitude,
@@ -116,6 +117,7 @@ export default function PostRideScreen({ navigation }) {
       if (!active) return;
       setHasLocationPermission(Boolean(res.granted));
       if (!res.isFallback && isValidCoordPair(res.coords?.latitude, res.coords?.longitude)) {
+        setUserLocation({ latitude: res.coords.latitude, longitude: res.coords.longitude });
         const gpsReg = {
           latitude: res.coords.latitude,
           longitude: res.coords.longitude,
@@ -390,41 +392,50 @@ export default function PostRideScreen({ navigation }) {
               const hasCustomPickup = isValidCoordPair(from?.lat, from?.lng);
               const hasCustomDest = isValidCoordPair(to?.lat, to?.lng);
 
+              const markers = [
+                {
+                  id: 'pickup',
+                  latitude: pickupCoords.latitude,
+                  longitude: pickupCoords.longitude,
+                  title: hasCustomPickup ? 'Pickup' : 'COMSATS Attock Campus',
+                  description: fromAddressText || CAMPUS_DEFAULT_COORDS.address,
+                  color: '#10B981',
+                  label: 'Pickup',
+                },
+                {
+                  id: 'dropoff',
+                  latitude: destCoords.latitude,
+                  longitude: destCoords.longitude,
+                  title: 'Destination',
+                  description: toAddressText || CAMPUS_DEFAULT_COORDS.address,
+                  color: '#EF4444',
+                  label: 'Drop-off',
+                },
+              ];
+
               return (
                 <View style={styles.routeMapCard}>
                   <MapErrorBoundary fallbackTitle="Route Preview Unavailable" fallbackCoords={pickupCoords}>
-                    <MapView
+                    <NestCUMap
                       ref={mapRef}
+                      center={{ latitude: activeRegion.latitude, longitude: activeRegion.longitude }}
+                      zoom={15}
+                      height={220}
                       style={StyleSheet.absoluteFillObject}
-                      provider={PROVIDER_GOOGLE}
-                      initialRegion={CAMPUS_DEFAULT_REGION}
-                      region={activeRegion}
-                      showsUserLocation={hasLocationPermission}
-                      showsMyLocationButton={hasLocationPermission}
+                      markers={markers}
+                      userLocation={hasLocationPermission ? userLocation : null}
+                      routeCoordinates={hasCustomPickup && hasCustomDest ? [pickupCoords, destCoords] : []}
+                      routeColor={colors.primary}
                       onRegionChangeComplete={(r) => {
                         if (isValidCoordPair(r?.latitude, r?.longitude)) {
-                          setMapRegion(r);
+                          setMapRegion((prev) => ({
+                            ...prev,
+                            latitude: r.latitude,
+                            longitude: r.longitude,
+                          }));
                         }
                       }}
-                    >
-                      <Marker
-                        coordinate={pickupCoords}
-                        title={hasCustomPickup ? 'Pickup' : 'COMSATS Attock Campus'}
-                        description={fromAddressText || CAMPUS_DEFAULT_COORDS.address}
-                      />
-                      <Marker
-                        coordinate={destCoords}
-                        title="Destination"
-                        description={toAddressText || CAMPUS_DEFAULT_COORDS.address}
-                      />
-                      {hasCustomPickup && hasCustomDest ? (
-                        <Polyline
-                          coordinates={[pickupCoords, destCoords]}
-                          strokeColor={colors.primary}
-                          strokeWidth={4}
-                        />
-                      ) : null}
-                    </MapView>
+                    />
                   </MapErrorBoundary>
                 </View>
               );

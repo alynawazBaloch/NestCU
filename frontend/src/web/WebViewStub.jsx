@@ -1,8 +1,49 @@
-import React from 'react';
+import React, { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 import { View, Text, TouchableOpacity, Linking, StyleSheet } from 'react-native';
 
-export function WebView({ source, style }) {
+export const WebView = forwardRef(({ source, style, onMessage, onLoadEnd }, ref) => {
+  const iframeRef = useRef(null);
   const uri = source?.uri;
+  const html = source?.html;
+
+  useEffect(() => {
+    if (!html || !onMessage) return;
+    const handler = (event) => {
+      if (iframeRef.current && event.source !== iframeRef.current.contentWindow) return;
+      const data = typeof event.data === 'string' ? event.data : JSON.stringify(event.data);
+      onMessage({ nativeEvent: { data } });
+    };
+    window.addEventListener('message', handler);
+    return () => window.removeEventListener('message', handler);
+  }, [html, onMessage]);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      injectJavaScript: (script) => {
+        try {
+          iframeRef.current?.contentWindow?.eval?.(script);
+        } catch (err) {
+          // Cross-origin or iframe not ready
+        }
+      },
+    }),
+    []
+  );
+
+  if (html) {
+    return (
+      <View style={[styles.container, style]}>
+        <iframe
+          ref={iframeRef}
+          srcDoc={html}
+          title="NestCU Interactive Map"
+          onLoad={() => onLoadEnd?.()}
+          style={{ width: '100%', height: '100%', border: 'none', flex: 1 }}
+        />
+      </View>
+    );
+  }
 
   if (!uri) {
     return (
@@ -24,7 +65,7 @@ export function WebView({ source, style }) {
       </TouchableOpacity>
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   container: {

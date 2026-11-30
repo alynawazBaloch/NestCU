@@ -12,8 +12,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Animated, { FadeInRight, FadeInDown, useSharedValue, useAnimatedStyle, withTiming, Easing } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';
-import MapView, { Marker, Polyline } from '../../components/maps/AppMapView';
-import { PROVIDER_GOOGLE } from 'react-native-maps';
+import NestCUMap from '../../components/common/NestCUMap';
 import MapErrorBoundary from '../../components/maps/MapErrorBoundary';
 import * as Location from 'expo-location';
 import {
@@ -90,6 +89,7 @@ export default function RideDetailScreen({ route, navigation }) {
   const [etaInfo, setEtaInfo] = useState(null);
   const [isLocationStale, setIsLocationStale] = useState(false);
   const [hasLocationPermission, setHasLocationPermission] = useState(false);
+  const [userLocation, setUserLocation] = useState(null);
   const [mapRegion, setMapRegion] = useState(CAMPUS_DEFAULT_REGION);
   const lastLocationUpdateRef = useRef(Date.now());
   const prevCoordsRef = useRef(null);
@@ -104,6 +104,7 @@ export default function RideDetailScreen({ route, navigation }) {
         onLastKnownPosition: (lastCoords) => {
           if (!active) return;
           setHasLocationPermission(true);
+          setUserLocation({ latitude: lastCoords.latitude, longitude: lastCoords.longitude });
           if (!ride?.from?.lat) {
             const fastReg = {
               latitude: lastCoords.latitude,
@@ -118,15 +119,18 @@ export default function RideDetailScreen({ route, navigation }) {
       });
       if (!active) return;
       setHasLocationPermission(Boolean(res.granted));
-      if (!res.isFallback && isValidCoordPair(res.coords?.latitude, res.coords?.longitude) && !ride?.from?.lat) {
-        const gpsReg = {
-          latitude: res.coords.latitude,
-          longitude: res.coords.longitude,
-          latitudeDelta: 0.015,
-          longitudeDelta: 0.015,
-        };
-        setMapRegion(gpsReg);
-        mapRef.current?.animateToRegion?.(gpsReg, 500);
+      if (!res.isFallback && isValidCoordPair(res.coords?.latitude, res.coords?.longitude)) {
+        setUserLocation({ latitude: res.coords.latitude, longitude: res.coords.longitude });
+        if (!ride?.from?.lat) {
+          const gpsReg = {
+            latitude: res.coords.latitude,
+            longitude: res.coords.longitude,
+            latitudeDelta: 0.015,
+            longitudeDelta: 0.015,
+          };
+          setMapRegion(gpsReg);
+          mapRef.current?.animateToRegion?.(gpsReg, 500);
+        }
       }
     })();
     return () => {
@@ -697,74 +701,71 @@ export default function RideDetailScreen({ route, navigation }) {
           </View>
         )}
 
-        {/* Live Map with Animated Moving Car Marker and Route */}
+        {/* Live Map with Moving Driver Marker and OpenStreetMap Route */}
         <View style={styles.detailMapCard}>
           <MapErrorBoundary
             fallbackTitle="Route Map Unavailable"
             fallbackCoords={{ latitude: fromLat, longitude: fromLng }}
           >
-            <MapView
+            <NestCUMap
               ref={mapRef}
+              center={{ latitude: activeRegion.latitude, longitude: activeRegion.longitude }}
+              zoom={15}
+              height={220}
               style={StyleSheet.absoluteFillObject}
-              provider={PROVIDER_GOOGLE}
-              initialRegion={CAMPUS_DEFAULT_REGION}
-              region={activeRegion}
-              showsUserLocation={hasLocationPermission}
-              showsMyLocationButton={hasLocationPermission}
+              userLocation={hasLocationPermission ? userLocation : null}
+              markers={[
+                {
+                  id: 'origin',
+                  latitude: fromLat,
+                  longitude: fromLng,
+                  title: 'Departure',
+                  description: typeof ride.from === 'object' ? ride.from.address : String(ride.from),
+                  color: '#10B981',
+                  label: 'Pickup',
+                },
+                {
+                  id: 'destination',
+                  latitude: toLat,
+                  longitude: toLng,
+                  title: 'Destination',
+                  description: typeof ride.to === 'object' ? ride.to.address : String(ride.to),
+                  color: '#EF4444',
+                  label: 'Drop-off',
+                },
+                ...(driverLiveLocation
+                  ? [
+                      {
+                        id: 'driver',
+                        latitude: driverLiveLocation.latitude,
+                        longitude: driverLiveLocation.longitude,
+                        title: 'Driver Position',
+                        description: etaInfo
+                          ? `${etaInfo.formattedDistance} away · ETA ${etaInfo.formattedEta}`
+                          : 'Moving...',
+                        color: colors.primary,
+                        label: 'Driver',
+                      },
+                    ]
+                  : []),
+              ]}
+              routeCoordinates={[
+                driverLiveLocation
+                  ? { latitude: driverLiveLocation.latitude, longitude: driverLiveLocation.longitude }
+                  : { latitude: fromLat, longitude: fromLng },
+                { latitude: toLat, longitude: toLng },
+              ]}
+              routeColor={colors.primary}
               onRegionChangeComplete={(newRegion) => {
                 if (isValidCoordPair(newRegion?.latitude, newRegion?.longitude)) {
-                  setMapRegion(newRegion);
+                  setMapRegion((prev) => ({
+                    ...prev,
+                    latitude: newRegion.latitude,
+                    longitude: newRegion.longitude,
+                  }));
                 }
               }}
-            >
-              {/* Origin Marker */}
-              <Marker
-                coordinate={{ latitude: fromLat, longitude: fromLng }}
-                title="Departure"
-                description={typeof ride.from === 'object' ? ride.from.address : String(ride.from)}
-              >
-                <View style={[styles.markerBubble, { backgroundColor: colors.accent }]}>
-                  <Feather name="map-pin" size={14} color="#FFF" />
-                </View>
-              </Marker>
-
-              {/* Destination Marker */}
-              <Marker
-                coordinate={{ latitude: toLat, longitude: toLng }}
-                title="Destination"
-                description={typeof ride.to === 'object' ? ride.to.address : String(ride.to)}
-              >
-                <View style={[styles.markerBubble, { backgroundColor: colors.primary }]}>
-                  <Feather name="navigation" size={14} color="#FFF" />
-                </View>
-              </Marker>
-
-              {/* Live Moving Car Marker when in progress */}
-              {driverLiveLocation && (
-                <Marker
-                  coordinate={{
-                    latitude: driverLiveLocation.latitude,
-                    longitude: driverLiveLocation.longitude
-                  }}
-                  anchor={{ x: 0.5, y: 0.5 }}
-                  title="Driver Position"
-                  description={etaInfo ? `${etaInfo.formattedDistance} away · ETA ${etaInfo.formattedEta}` : 'Moving...'}
-                >
-                  <Animated.View style={[styles.movingCarPin, animatedCarStyle]}>
-                    <Feather name="navigation" size={16} color="#FFFFFF" />
-                  </Animated.View>
-                </Marker>
-              )}
-
-              <Polyline
-                coordinates={[
-                  driverLiveLocation ? { latitude: driverLiveLocation.latitude, longitude: driverLiveLocation.longitude } : { latitude: fromLat, longitude: fromLng },
-                  { latitude: toLat, longitude: toLng }
-                ]}
-                strokeColor={colors.primary}
-                strokeWidth={4}
-              />
-            </MapView>
+            />
           </MapErrorBoundary>
         </View>
 

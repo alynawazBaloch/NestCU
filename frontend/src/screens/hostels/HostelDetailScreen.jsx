@@ -16,6 +16,8 @@ import Animated, { FadeInRight } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';
 import { colors, typography, spacing, radii } from '../../theme';
 import api from '../../utils/api';
+import NestCUMap from '../../components/common/NestCUMap';
+import { CAMPUS_DEFAULT_COORDS, isValidCoordPair } from '../../utils/locationHelper';
 import GlassCard from '../../components/glass/GlassCard';
 import SkeletonShimmer from '../../components/animated/SkeletonShimmer';
 import AnimatedButton from '../../components/animated/AnimatedButton';
@@ -383,6 +385,36 @@ export default function HostelDetailScreen({ route, navigation }) {
             <Text style={styles.priceCycle}>/ month</Text>
           </View>
         </GlassCard>
+
+        {/* OpenStreetMap Hostel Location Card */}
+        {(() => {
+          const hostelLat = isValidCoordPair(hostel.coordinates?.lat, hostel.coordinates?.lng)
+            ? hostel.coordinates.lat
+            : CAMPUS_DEFAULT_COORDS.latitude;
+          const hostelLng = isValidCoordPair(hostel.coordinates?.lat, hostel.coordinates?.lng)
+            ? hostel.coordinates.lng
+            : CAMPUS_DEFAULT_COORDS.longitude;
+          return (
+            <View style={{ height: 200, borderRadius: 16, overflow: 'hidden', borderWidth: 1, borderColor: '#E2E8F0', marginBottom: spacing.base }}>
+              <NestCUMap
+                center={{ latitude: hostelLat, longitude: hostelLng }}
+                zoom={15}
+                height={200}
+                markers={[
+                  {
+                    id: hostel._id || 'hostel',
+                    latitude: hostelLat,
+                    longitude: hostelLng,
+                    title: hostel.name,
+                    description: hostel.address,
+                    color: colors.primary,
+                    label: hostel.name ? hostel.name.slice(0, 14) : 'Hostel',
+                  },
+                ]}
+              />
+            </View>
+          );
+        })()}
 
         {/* Price Trend / Market Comparison Context */}
         {priceComparison && (
