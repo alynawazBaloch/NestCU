@@ -3,24 +3,25 @@ if (process.env.NODE_ENV !== 'test') {
 }
 const nodemailer = require('nodemailer');
 
-const EMAIL_TIMEOUT_MS = 8000;
+const EMAIL_TIMEOUT_MS = 12000;
+
+const resolveFromEmail = () =>
+  process.env.BREVO_FROM_EMAIL ||
+  process.env.EMAIL_FROM ||
+  process.env.SMTP_FROM ||
+  process.env.GMAIL_USER ||
+  'noreply@nestcu.com';
 
 const getBrevoApiConfig = () => {
-  const smtpPass = process.env.BREVO_SMTP_KEY || process.env.SMTP_PASS || '';
-  const apiKey =
-    process.env.BREVO_API_KEY ||
-    (String(smtpPass).trim().startsWith('xkeysib-') ? String(smtpPass).trim() : '');
-
-  if (!apiKey) return null;
+  const rawKey = typeof process.env.BREVO_API_KEY === 'string' ? process.env.BREVO_API_KEY.trim() : '';
+  if (!rawKey || !rawKey.startsWith('xkeysib-')) {
+    return null;
+  }
 
   return {
     provider: 'brevo-api',
-    apiKey: String(apiKey).trim(),
-    fromEmail:
-      process.env.BREVO_FROM_EMAIL ||
-      process.env.SMTP_FROM ||
-      process.env.GMAIL_USER ||
-      'noreply@nestcu.com',
+    apiKey: rawKey,
+    fromEmail: resolveFromEmail(),
   };
 };
 
@@ -29,21 +30,17 @@ const getSmtpConfig = () => {
   const smtpUser = process.env.BREVO_SMTP_USER || process.env.SMTP_USER;
   const smtpPass = process.env.BREVO_SMTP_KEY || process.env.SMTP_PASS;
   if (smtpUser && smtpPass) {
-    const port = Number(process.env.SMTP_PORT || 587);
+    const port = Number(process.env.SMTP_PORT) || 587;
     return {
       provider: 'brevo',
-      fromEmail:
-        process.env.BREVO_FROM_EMAIL ||
-        process.env.SMTP_FROM ||
-        process.env.GMAIL_USER ||
-        'noreply@nestcu.com',
+      fromEmail: resolveFromEmail(),
       transporter: nodemailer.createTransport({
         host: process.env.SMTP_HOST || 'smtp-relay.brevo.com',
         port,
         secure: port === 465,
         connectionTimeout: EMAIL_TIMEOUT_MS,
         greetingTimeout: EMAIL_TIMEOUT_MS,
-        socketTimeout: 10000,
+        socketTimeout: EMAIL_TIMEOUT_MS,
         auth: {
           user: smtpUser,
           pass: smtpPass,
@@ -61,7 +58,7 @@ const getSmtpConfig = () => {
         service: 'gmail',
         connectionTimeout: EMAIL_TIMEOUT_MS,
         greetingTimeout: EMAIL_TIMEOUT_MS,
-        socketTimeout: 10000,
+        socketTimeout: EMAIL_TIMEOUT_MS,
         auth: {
           user: process.env.GMAIL_USER,
           pass: process.env.GMAIL_APP_PASSWORD,
@@ -74,6 +71,7 @@ const getSmtpConfig = () => {
 };
 
 const logSmtpError = (context, toEmail, error) => {
+  console.error('[EmailService] send failed:', error?.message || error);
   console.error(`[SMTP ERROR] ${context} for ${toEmail}:`, {
     message: error?.message,
     code: error?.code,
@@ -107,7 +105,7 @@ const sendViaBrevoHttpsApi = async ({ toEmail, subject, text, html, context }) =
 
     if (!response.ok) {
       const errBody = await response.text().catch(() => '');
-      console.error(`[BREVO API ERROR] ${context} for ${toEmail}: HTTP ${response.status} ${errBody}`);
+      console.error('[EmailService] send failed:', `Brevo REST API HTTP ${response.status} ${errBody}`);
       return false;
     }
 
@@ -115,7 +113,7 @@ const sendViaBrevoHttpsApi = async ({ toEmail, subject, text, html, context }) =
     console.log(`[BREVO API SUCCESS] ${context} delivered to ${toEmail} (messageId: ${result.messageId || 'ok'})`);
     return true;
   } catch (error) {
-    console.error(`[BREVO API ERROR] ${context} for ${toEmail}:`, error?.message || error);
+    console.error('[EmailService] send failed:', error?.message || error);
     return false;
   }
 };

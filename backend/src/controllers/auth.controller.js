@@ -39,8 +39,9 @@ const isTestOnlyRequest = (req) => {
 };
 
 /**
- * Dispatches OTP email with a strict 8s timeout guard so slow/blocked SMTP
- * never stalls registration, resend-otp, or forgot-password responses.
+ * Dispatches OTP email with a 15s outer timeout guard (above EmailService's 12s
+ * timeout + SMTP fallback) so slow/blocked SMTP never stalls registration,
+ * resend-otp, or forgot-password responses.
  */
 const dispatchOtpEmailSafely = async (email, otpCode, purpose) => {
   if (process.env.NODE_ENV === 'test') {
@@ -51,8 +52,8 @@ const dispatchOtpEmailSafely = async (email, otpCode, purpose) => {
   try {
     const timeoutPromise = new Promise((_, reject) => {
       timeoutHandle = setTimeout(() => {
-        reject(new Error('OTP email delivery timed out after 8000ms'));
-      }, 8000);
+        reject(new Error('OTP email delivery timed out after 15000ms'));
+      }, 15000);
     });
 
     const result = await Promise.race([
@@ -65,7 +66,7 @@ const dispatchOtpEmailSafely = async (email, otpCode, purpose) => {
     }
     return result;
   } catch (emailErr) {
-    console.warn(`[OTP EMAIL FALLBACK] ${purpose} email failed/timed out for ${email}:`, emailErr?.message || emailErr);
+    console.error('[EmailService] send failed:', emailErr?.message || emailErr);
     console.log('[OTP]', email, otpCode);
     return { delivered: false, error: emailErr?.message };
   } finally {
