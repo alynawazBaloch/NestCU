@@ -4,6 +4,7 @@ if (process.env.NODE_ENV !== 'test') {
 const nodemailer = require('nodemailer');
 
 const EMAIL_TIMEOUT_MS = 12000;
+const SMTP_CONNECT_TIMEOUT_MS = 5500;
 
 const resolveFromEmail = () =>
   process.env.BREVO_FROM_EMAIL ||
@@ -25,49 +26,69 @@ const getBrevoApiConfig = () => {
   };
 };
 
-const getSmtpConfig = () => {
+const createSmtpTransporter = ({ host, port, user, pass, service }) => {
+  const transportOptions = service
+    ? {
+        service,
+        connectionTimeout: SMTP_CONNECT_TIMEOUT_MS,
+        greetingTimeout: SMTP_CONNECT_TIMEOUT_MS,
+        socketTimeout: EMAIL_TIMEOUT_MS,
+        auth: { user, pass },
+      }
+    : {
+        host,
+        port,
+        secure: port === 465,
+        connectionTimeout: SMTP_CONNECT_TIMEOUT_MS,
+        greetingTimeout: SMTP_CONNECT_TIMEOUT_MS,
+        socketTimeout: EMAIL_TIMEOUT_MS,
+        auth: { user, pass },
+      };
+
+  return nodemailer.createTransport(transportOptions);
+};
+
+const getSmtpConfigs = () => {
+  const configs = [];
+
   // 1. Brevo / Custom SMTP (supports both BREVO_* and generic SMTP_* variable names)
   const smtpUser = process.env.BREVO_SMTP_USER || process.env.SMTP_USER;
   const smtpPass = process.env.BREVO_SMTP_KEY || process.env.SMTP_PASS;
   if (smtpUser && smtpPass) {
-    const port = Number(process.env.SMTP_PORT) || 587;
-    return {
-      provider: 'brevo',
-      fromEmail: resolveFromEmail(),
-      transporter: nodemailer.createTransport({
-        host: process.env.SMTP_HOST || 'smtp-relay.brevo.com',
-        port,
-        secure: port === 465,
-        connectionTimeout: EMAIL_TIMEOUT_MS,
-        greetingTimeout: EMAIL_TIMEOUT_MS,
-        socketTimeout: EMAIL_TIMEOUT_MS,
-        auth: {
+    const host = process.env.SMTP_HOST || 'smtp-relay.brevo.com';
+    const primaryPort = Number(process.env.SMTP_PORT) || 587;
+    const portsToTry = host.includes('brevo.com') && primaryPort !== 2525
+      ? [primaryPort, 2525]
+      : [primaryPort];
+
+    for (const port of portsToTry) {
+      configs.push({
+        provider: `brevo:${port}`,
+        fromEmail: resolveFromEmail(),
+        transporter: createSmtpTransporter({
+          host,
+          port,
           user: smtpUser,
           pass: smtpPass,
-        },
-      }),
-    };
+        }),
+      });
+    }
   }
 
   // 2. Fallback: Direct Gmail SMTP via 16-character App Password
   if (process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD) {
-    return {
+    configs.push({
       provider: 'gmail',
       fromEmail: process.env.GMAIL_USER,
-      transporter: nodemailer.createTransport({
+      transporter: createSmtpTransporter({
         service: 'gmail',
-        connectionTimeout: EMAIL_TIMEOUT_MS,
-        greetingTimeout: EMAIL_TIMEOUT_MS,
-        socketTimeout: EMAIL_TIMEOUT_MS,
-        auth: {
-          user: process.env.GMAIL_USER,
-          pass: process.env.GMAIL_APP_PASSWORD,
-        },
+        user: process.env.GMAIL_USER,
+        pass: process.env.GMAIL_APP_PASSWORD,
       }),
-    };
+    });
   }
 
-  return null;
+  return configs;
 };
 
 const logSmtpError = (context, toEmail, error) => {
@@ -118,52 +139,65 @@ const sendViaBrevoHttpsApi = async ({ toEmail, subject, text, html, context }) =
   }
 };
 
+const sendWithSmtpConfig = async (smtp, { toEmail, subject, text, html, context }) => {
+  let timeoutHandle;
+  const timeoutPromise = new Promise((_, reject) => {
+    timeoutHandle = setTimeout(() => {
+      const err = new Error(`SMTP send timeout after ${EMAIL_TIMEOUT_MS}ms (${smtp.provider})`);
+      err.code = 'ETIMEDOUT';
+      reject(err);
+    }, EMAIL_TIMEOUT_MS);
+  });
+
+  const info = await Promise.race([
+    smtp.transporter.sendMail({
+      from: `"NestCU" <${smtp.fromEmail}>`,
+      to: toEmail,
+      subject,
+      text,
+      html,
+    }),
+    timeoutPromise,
+  ]).finally(() => {
+    if (timeoutHandle) clearTimeout(timeoutHandle);
+  });
+
+  console.log(`[SMTP SUCCESS] (${smtp.provider}) ${context} delivered to ${toEmail} (messageId: ${info.messageId})`);
+  return { delivered: true, provider: smtp.provider };
+};
+
 const deliverEmail = async ({ toEmail, subject, text, html, context }) => {
   if (process.env.NODE_ENV === 'test') {
     return { delivered: true, provider: 'test' };
   }
 
-  // Prefer HTTPS Transactional API when available (never blocked by cloud SMTP egress limits)
+  // Only call Brevo REST API when BREVO_API_KEY is explicitly set and starts with 'xkeysib-'
   const sentViaApi = await sendViaBrevoHttpsApi({ toEmail, subject, text, html, context });
   if (sentViaApi) {
     return { delivered: true, provider: 'brevo-api' };
   }
 
-  const smtp = getSmtpConfig();
-  if (!smtp) {
+  const smtpConfigs = getSmtpConfigs();
+  if (smtpConfigs.length === 0) {
     console.warn('[SMTP WARNING] No email API or SMTP credentials configured. Skipping real email send.');
     return { delivered: false, provider: 'none' };
   }
 
-  try {
-    let timeoutHandle;
-    const timeoutPromise = new Promise((_, reject) => {
-      timeoutHandle = setTimeout(() => {
-        const err = new Error(`SMTP send timeout after ${EMAIL_TIMEOUT_MS}ms`);
-        err.code = 'ETIMEDOUT';
-        reject(err);
-      }, EMAIL_TIMEOUT_MS);
-    });
-
-    const info = await Promise.race([
-      smtp.transporter.sendMail({
-        from: `"NestCU" <${smtp.fromEmail}>`,
-        to: toEmail,
-        subject,
-        text,
-        html,
-      }),
-      timeoutPromise,
-    ]).finally(() => {
-      if (timeoutHandle) clearTimeout(timeoutHandle);
-    });
-
-    console.log(`[SMTP SUCCESS] (${smtp.provider}) ${context} delivered to ${toEmail} (messageId: ${info.messageId})`);
-    return { delivered: true, provider: smtp.provider };
-  } catch (error) {
-    logSmtpError(`Failed to deliver ${context}`, toEmail, error);
-    return { delivered: false, provider: smtp.provider, error: error?.message };
+  let lastError = null;
+  for (const smtp of smtpConfigs) {
+    try {
+      return await sendWithSmtpConfig(smtp, { toEmail, subject, text, html, context });
+    } catch (error) {
+      lastError = error;
+      logSmtpError(`Failed to deliver ${context} (${smtp.provider})`, toEmail, error);
+    }
   }
+
+  return {
+    delivered: false,
+    provider: smtpConfigs[smtpConfigs.length - 1]?.provider || 'smtp',
+    error: lastError?.message,
+  };
 };
 
 const sendOTP = async (toEmail, otp, purpose) => {
