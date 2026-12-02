@@ -39,3 +39,7 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# Firebase Admin SDK keys (keep google-services.json tracked for EAS Build)
+firebase-adminsdk-*.json
+*-firebase-adminsdk-*.json

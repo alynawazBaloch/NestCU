@@ -20,6 +20,7 @@ export default {
     android: {
       package: "com.nestcu.app",
       versionCode: 3,
+      googleServicesFile: "./google-services.json",
       softwareKeyboardLayoutMode: "resize",
       permissions: [
         "POST_NOTIFICATIONS",

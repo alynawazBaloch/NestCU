@@ -38,3 +38,7 @@ backend/uploads/
 .DS_Store
 Thumbs.db
 .claude/
+
+# Firebase Admin SDK service account keys
+firebase-adminsdk-*.json
+*-firebase-adminsdk-*.json
