@@ -22,6 +22,7 @@ export default {
       versionCode: 3,
       softwareKeyboardLayoutMode: "resize",
       permissions: [
+        "POST_NOTIFICATIONS",
         "ACCESS_COARSE_LOCATION",
         "ACCESS_FINE_LOCATION",
         "CAMERA",

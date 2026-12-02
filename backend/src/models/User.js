@@ -83,6 +83,7 @@ const userSchema = new mongoose.Schema({
   notificationSettings: {
     rideUpdates: { type: Boolean, default: true },
     newMessages: { type: Boolean, default: true },
+    messages: { type: Boolean, default: true },
     bookInquiries: { type: Boolean, default: true },
     techInquiries: { type: Boolean, default: true },
     academicActivity: { type: Boolean, default: true },

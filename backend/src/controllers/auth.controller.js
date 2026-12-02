@@ -16,19 +16,26 @@ const isValidCOMSATSEmail = (email) => {
   return /^(fa|sp)[0-9]{2}-[a-z]{2,5}-[0-9]{3}@cuiatk\.edu\.pk$/i.test(clean);
 };
 
+const getJwtAccessSecret = () =>
+  process.env.JWT_ACCESS_SECRET || process.env.JWT_SECRET || 'nestcu_dev_access_secret_key';
+
+const getJwtRefreshSecret = () =>
+  process.env.JWT_REFRESH_SECRET || 'nestcu_dev_refresh_secret_key';
+
 const generateAccessToken = (userId, tokenVersion = 0) => {
-  return jwt.sign({ id: userId, tokenVersion }, process.env.JWT_ACCESS_SECRET, { expiresIn: '15m' });
+  return jwt.sign({ id: userId, tokenVersion }, getJwtAccessSecret(), { expiresIn: '7d' });
 };
 
 const generateRefreshToken = async (userId, tokenVersion = 0) => {
   const jti = crypto.randomUUID();
-  const token = jwt.sign({ id: userId, tokenVersion, jti }, process.env.JWT_REFRESH_SECRET, { expiresIn: '7d' });
-  const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+  const token = jwt.sign({ id: userId, tokenVersion, jti }, getJwtRefreshSecret(), { expiresIn: '60d' });
+  const expiresAt = new Date(Date.now() + 60 * 24 * 60 * 60 * 1000);
   await RefreshToken.create({
     userId,
     jti,
     tokenVersion,
     isUsed: false,
+    usedAt: null,
     expiresAt
   });
   return token;
@@ -304,7 +311,7 @@ const verifyOtp = async (req, res, next) => {
           purpose: 'password_reset',
           otpId: otpRecord._id.toString()
         },
-        process.env.JWT_ACCESS_SECRET,
+        getJwtAccessSecret(),
         { expiresIn: '15m' }
       );
 
@@ -460,21 +467,23 @@ const login = async (req, res, next) => {
 };
 
 // POST /api/auth/refresh-token
+const REFRESH_GRACE_WINDOW_MS = 15 * 1000;
+
 const refreshTokenHandler = async (req, res, next) => {
   try {
-    const { token } = req.body;
+    const token = req.body?.token || req.body?.refreshToken;
     if (!token) {
       return res.status(400).json({ error: 'Refresh token is required' });
     }
 
-    jwt.verify(token, process.env.JWT_REFRESH_SECRET, async (err, decoded) => {
+    jwt.verify(token, getJwtRefreshSecret(), async (err, decoded) => {
       if (err) {
-        return res.status(401).json({ error: 'Invalid or expired refresh token' });
+        return res.status(401).json({ error: 'Invalid or expired refresh token', code: 'INVALID_REFRESH_TOKEN' });
       }
 
       const user = await User.findById(decoded.id);
       if (!user) {
-        return res.status(401).json({ error: 'User not found' });
+        return res.status(401).json({ error: 'User not found', code: 'INVALID_REFRESH_TOKEN' });
       }
 
       if (user.status === 'suspended' || user.status === 'banned') {
@@ -483,21 +492,28 @@ const refreshTokenHandler = async (req, res, next) => {
 
       // Check token version to revoke refresh tokens on password change or logout-all
       if (decoded.tokenVersion !== undefined && decoded.tokenVersion !== (user.tokenVersion || 0)) {
-        return res.status(401).json({ error: 'Refresh token has been revoked' });
+        return res.status(401).json({ error: 'Refresh token has been revoked', code: 'TOKEN_REVOKED' });
       }
 
-      // Refresh Token Reuse Detection
+      // Refresh Token Reuse Detection with 15-second grace window for concurrent parallel requests
       if (decoded.jti) {
         const storedToken = await RefreshToken.findOne({ jti: decoded.jti });
         if (storedToken && storedToken.isUsed) {
-          // REUSE DETECTED! Revoke entire session family immediately
-          user.tokenVersion = (user.tokenVersion || 0) + 1;
-          await user.save();
-          await RefreshToken.deleteMany({ userId: user._id });
-          return res.status(401).json({ error: 'Refresh token reuse detected. All sessions revoked.', code: 'TOKEN_REVOKED' });
-        }
-        if (storedToken) {
+          const usedTimestamp = storedToken.usedAt
+            ? new Date(storedToken.usedAt).getTime()
+            : new Date(storedToken.updatedAt || 0).getTime();
+          const withinGraceWindow = Date.now() - usedTimestamp <= REFRESH_GRACE_WINDOW_MS;
+
+          if (!withinGraceWindow) {
+            // REUSE DETECTED outside grace window! Revoke entire session family
+            user.tokenVersion = (user.tokenVersion || 0) + 1;
+            await user.save();
+            await RefreshToken.deleteMany({ userId: user._id });
+            return res.status(401).json({ error: 'Refresh token reuse detected. All sessions revoked.', code: 'TOKEN_REVOKED' });
+          }
+        } else if (storedToken) {
           storedToken.isUsed = true;
+          storedToken.usedAt = new Date();
           await storedToken.save();
         }
       }
@@ -507,7 +523,18 @@ const refreshTokenHandler = async (req, res, next) => {
 
       res.status(200).json({
         accessToken: newAccessToken,
-        refreshToken: newRefreshToken
+        refreshToken: newRefreshToken,
+        user: {
+          id: user._id,
+          _id: user._id,
+          email: user.email,
+          name: user.name,
+          department: user.department,
+          yearOfStudy: user.yearOfStudy,
+          role: user.role,
+          status: user.status,
+          avatarUrl: user.avatarUrl || ''
+        }
       });
     });
   } catch (error) {
@@ -518,11 +545,11 @@ const refreshTokenHandler = async (req, res, next) => {
 // POST /api/auth/logout
 const logout = async (req, res, next) => {
   try {
-    const { token } = req.body;
+    const token = req.body?.token || req.body?.refreshToken;
     let userId = null;
     if (token) {
       try {
-        const decoded = jwt.verify(token, process.env.JWT_REFRESH_SECRET);
+        const decoded = jwt.verify(token, getJwtRefreshSecret());
         userId = decoded?.id;
         if (decoded?.jti) {
           await RefreshToken.deleteOne({ jti: decoded.jti });
@@ -653,7 +680,7 @@ const resetPassword = async (req, res, next) => {
     if (resetToken && typeof resetToken === 'string') {
       let decoded;
       try {
-        decoded = jwt.verify(resetToken, process.env.JWT_ACCESS_SECRET);
+        decoded = jwt.verify(resetToken, getJwtAccessSecret());
       } catch (tokenErr) {
         return res.status(400).json({
           error: 'Invalid or expired reset code. Please request a new one.',

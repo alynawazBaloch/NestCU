@@ -112,12 +112,18 @@ export default function SplashScreen({ navigation }) {
       let targetScreen = 'Onboarding';
 
       try {
+        await useAuthStore.getState().hydrateAuth();
         const accessToken = await getToken('nestcu_access_token');
-        if (accessToken) {
+        const refreshToken = await getToken('nestcu_refresh_token');
+
+        if (accessToken || refreshToken) {
           try {
             const response = await api.get('/auth/verify-token', {
-              timeout: 6000,
-              headers: { 'X-Skip-Auth-Redirect': 'true' },
+              timeout: 12000,
+              headers: {
+                'X-Skip-Auth-Redirect': 'true',
+                'X-Skip-Cold-Start-Retry': 'true',
+              },
             });
             const latestAccessToken = (await getToken('nestcu_access_token')) || accessToken;
             const { user } = response.data;
@@ -126,25 +132,31 @@ export default function SplashScreen({ navigation }) {
             targetScreen = 'MainTab';
           } catch (error) {
             const status = error.response?.status;
-            // Case 1: Token is expired/invalid on the server
+            // Case 1: Token is rejected/expired on the server -> try refresh token
             if (status === 401) {
-              const refreshToken = await getToken('nestcu_refresh_token');
               if (refreshToken) {
                 try {
                   const refreshResponse = await api.post(
                     '/auth/refresh-token',
                     { token: refreshToken },
-                    { timeout: 6000, headers: { 'X-Skip-Auth-Redirect': 'true' } }
+                    {
+                      timeout: 15000,
+                      headers: {
+                        'X-Skip-Auth-Redirect': 'true',
+                        'X-Skip-Cold-Start-Retry': 'true',
+                      },
+                    }
                   );
                   const { accessToken: newAccess, refreshToken: newRefresh } = refreshResponse.data;
                   let verifiedUser = refreshResponse.data.user;
                   if (!verifiedUser) {
                     try {
                       const userRes = await api.get('/auth/verify-token', {
-                        timeout: 5000,
+                        timeout: 10000,
                         headers: {
                           Authorization: `Bearer ${newAccess}`,
                           'X-Skip-Auth-Redirect': 'true',
+                          'X-Skip-Cold-Start-Retry': 'true',
                         },
                       });
                       verifiedUser = userRes.data?.user;
@@ -167,8 +179,8 @@ export default function SplashScreen({ navigation }) {
                     await clearAuth();
                     targetScreen = await getFallbackRoute();
                   } else {
-                    // Network error / timeout during refresh: keep session only if cached user exists
-                    console.log('Offline during refresh check: keeping session and navigating to MainTab');
+                    // Network error / timeout / 5xx during Render wake-up: preserve session
+                    console.log('Offline or waking up during refresh check: keeping session and navigating to MainTab');
                     const restored = await restoreCachedSession(null, refreshToken);
                     targetScreen = restored ? 'MainTab' : await getFallbackRoute();
                   }
@@ -180,22 +192,21 @@ export default function SplashScreen({ navigation }) {
             } else if (status === 403) {
               await clearAuth();
               targetScreen = await getFallbackRoute();
-            } else if (!error.response || error.code === 'ECONNABORTED' || error.message?.includes('timeout') || error.message?.includes('Network')) {
-              // Case 2: Device is offline / server unreachable -> keep session only if cached user exists
-              console.log('Device offline during verify: preserving session and proceeding to MainTab');
-              const restored = await restoreCachedSession(accessToken, null);
-              targetScreen = restored ? 'MainTab' : await getFallbackRoute();
             } else {
-              targetScreen = await getFallbackRoute();
+              // Network error, timeout, or 500/502/503/504 Render cold-start: keep cached session!
+              console.log('Server waking up or offline during verify: preserving session and proceeding to MainTab');
+              const restored = await restoreCachedSession(accessToken, refreshToken);
+              targetScreen = restored ? 'MainTab' : await getFallbackRoute();
             }
           }
         } else {
-          // No access token, check if onboarded
+          // No tokens saved, check if onboarded
           targetScreen = await getFallbackRoute();
         }
       } catch (err) {
         console.error('Splash Screen Auth Check Error:', err);
-        targetScreen = 'Onboarding';
+        const restored = await restoreCachedSession(null, null);
+        targetScreen = restored ? 'MainTab' : await getFallbackRoute();
       }
 
       // Enforce 1600ms minimum display time for splash animations
@@ -209,14 +220,22 @@ export default function SplashScreen({ navigation }) {
 
     performAuthCheck();
 
-    // Safety net: force exit splash screen after 7.5s maximum if startup hangs
+    // Safety net: if startup check exceeds 9s (e.g. Render sleeping), preserve cached session to MainTab instead of logging out!
     safetyTimer = setTimeout(async () => {
       try {
+        const [accessToken, refreshToken] = await Promise.all([
+          getToken('nestcu_access_token'),
+          getToken('nestcu_refresh_token'),
+        ]);
+        if ((accessToken || refreshToken) && (await restoreCachedSession(accessToken, refreshToken))) {
+          navigateTo('MainTab');
+          return;
+        }
         navigateTo(await getFallbackRoute());
       } catch (e) {
         navigateTo('Onboarding');
       }
-    }, 7500);
+    }, 9000);
 
     return () => {
       if (safetyTimer) clearTimeout(safetyTimer);

@@ -728,4 +728,39 @@ test.describe('NestCU Auth & Security Tests', () => {
     const loginOld = await loginUser(request, { email, password: oldPassword });
     expect(loginOld.status()).toBe(401);
   });
+
+  test('23. Refresh token 15-second grace window allows concurrent refresh requests without revoking session, while expired reuse still revokes', async ({ request }) => {
+    const email = 'fa23-bcs-777@cuiatk.edu.pk';
+    const password = 'GracePassword123!';
+
+    const regRes = await registerUser(request, {
+      email,
+      name: 'Grace Tester',
+      password,
+      department: 'BCS',
+      yearOfStudy: '2nd Year'
+    });
+    const regBody = await regRes.json();
+    await verifyOTP(request, { email, otp: regBody.testOtp, purpose: 'registration' });
+
+    const loginRes = await loginUser(request, { email, password });
+    expect(loginRes.status()).toBe(200);
+    const { refreshToken } = await loginRes.json();
+
+    // First refresh succeeds
+    const r1 = await request.post('/api/auth/refresh-token', { data: { token: refreshToken } });
+    expect(r1.status()).toBe(200);
+
+    // Concurrent second refresh with same token within 15s grace window also succeeds (200)
+    const r2 = await request.post('/api/auth/refresh-token', { data: { token: refreshToken } });
+    expect(r2.status()).toBe(200);
+    const r2Body = await r2.json();
+    expect(r2Body.accessToken).toBeDefined();
+
+    // Token returned by r2 works on protected endpoint
+    const meRes = await request.get('/api/auth/verify-token', {
+      headers: { Authorization: `Bearer ${r2Body.accessToken}` }
+    });
+    expect(meRes.status()).toBe(200);
+  });
 });

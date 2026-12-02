@@ -3,6 +3,29 @@ const router = express.Router();
 const mongoose = require('mongoose');
 const { protect } = require('../middleware/auth.middleware');
 const Notification = require('../models/Notification');
+const User = require('../models/User');
+
+// POST /api/notifications/push-token - register Expo push token
+router.post('/push-token', protect, async (req, res, next) => {
+  try {
+    const token = req.body?.token || req.body?.expoPushToken;
+    if (!token) {
+      await User.findByIdAndUpdate(req.user._id, { $set: { expoPushToken: null } });
+      return res.status(200).json({ message: 'Push token cleared successfully' });
+    }
+    if (typeof token !== 'string') {
+      return res.status(400).json({ error: 'Push token must be a string' });
+    }
+    const trimmed = token.trim();
+    if (!/^Expo(nent)?PushToken\[.+\]$/.test(trimmed)) {
+      return res.status(400).json({ error: 'Invalid push token format' });
+    }
+    await User.findByIdAndUpdate(req.user._id, { $set: { expoPushToken: trimmed } });
+    res.status(200).json({ message: 'Push token updated successfully', token: trimmed });
+  } catch (err) {
+    next(err);
+  }
+});
 
 // GET /api/notifications/unread-count - get badge count
 router.get('/unread-count', protect, async (req, res, next) => {

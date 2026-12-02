@@ -10,7 +10,12 @@ import { ActivityIndicator, View } from 'react-native';
 import { SocketProvider } from './src/context/SocketContext';
 import { TabBarScrollProvider } from './src/context/TabBarScrollContext';
 import { navigationRef } from './src/utils/navigationRef';
-import { setupPushNotificationListeners } from './src/utils/pushNotifications';
+import {
+  registerForPushNotificationsAsync,
+  setupPushNotificationListeners,
+  syncPushTokenWithBackend,
+} from './src/utils/pushNotifications';
+import { useAuthStore } from './src/store/authStore';
 import AppConfigGate from './src/components/system/AppConfigGate';
 import api from './src/utils/api';
 
@@ -24,6 +29,16 @@ export default function App() {
   });
 
   useEffect(() => {
+    // Hydrate persisted auth state immediately on launch
+    useAuthStore.getState().hydrateAuth().catch(() => {});
+
+    // Request permissions, configure Android channels, and register Expo push token
+    registerForPushNotificationsAsync()
+      .then((token) => {
+        if (token) syncPushTokenWithBackend().catch(() => {});
+      })
+      .catch(() => {});
+
     // Warm up Render backend on startup so cold starts finish before login/register
     api
       .get('/health', {

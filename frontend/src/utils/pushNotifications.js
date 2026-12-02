@@ -55,17 +55,26 @@ export async function registerForPushNotificationsAsync() {
       return null;
     }
 
-    // Android channel setup
+    // Android channel setup (must match backend channelId values for background delivery)
     if (Platform.OS === 'android') {
+      await Notifications.setNotificationChannelAsync('messages', {
+        name: 'Chat Messages',
+        importance: Notifications.AndroidImportance.MAX,
+        vibrationPattern: [0, 250, 250, 250],
+        sound: 'default',
+        lightColor: '#1E3A8A',
+      });
       await Notifications.setNotificationChannelAsync('rides-channel', {
         name: 'NestCU Campus Updates',
         importance: Notifications.AndroidImportance.MAX,
         vibrationPattern: [0, 250, 250, 250],
+        sound: 'default',
         lightColor: '#1E3A8A',
       });
       await Notifications.setNotificationChannelAsync('default', {
         name: 'Default',
-        importance: Notifications.AndroidImportance.DEFAULT,
+        importance: Notifications.AndroidImportance.HIGH,
+        sound: 'default',
       });
     }
 
@@ -180,6 +189,15 @@ export function setupPushNotificationListeners() {
     const responseSubscription = Notifications.addNotificationResponseReceivedListener(response => {
       handleNotificationResponse(response);
     });
+
+    // Handle notification tap that launched the app from a killed/closed state
+    Notifications.getLastNotificationResponseAsync()
+      .then((lastResponse) => {
+        if (lastResponse) {
+          setTimeout(() => handleNotificationResponse(lastResponse), 800);
+        }
+      })
+      .catch(() => {});
 
     return () => {
       receivedSubscription.remove();

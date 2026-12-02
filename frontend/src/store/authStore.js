@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { saveToken, deleteToken } from '../utils/secureStore';
+import { getToken, saveToken, deleteToken } from '../utils/secureStore';
 
 const mergeUserPreservingAvatar = (prevUser, nextUser, { allowClearAvatar = false } = {}) => {
   if (!nextUser && !prevUser) return null;
@@ -15,9 +15,12 @@ const mergeUserPreservingAvatar = (prevUser, nextUser, { allowClearAvatar = fals
   return base;
 };
 
+let hydrationPromise = null;
+
 export const useAuthStore = create((set, get) => ({
   user: null,
   isAuthenticated: false,
+  isHydrated: false,
   pendingEmail: null,
   isDark: false,
   unreadNotificationsCount: 0,
@@ -31,6 +34,52 @@ export const useAuthStore = create((set, get) => ({
 
   setUnreadMessagesCount: (count) => set({ unreadMessagesCount: Math.max(0, count || 0) }),
   incrementUnreadMessagesCount: () => set((state) => ({ unreadMessagesCount: state.unreadMessagesCount + 1 })),
+
+  hydrateAuth: async () => {
+    if (get().isHydrated) return get().user;
+    if (hydrationPromise) return hydrationPromise;
+
+    hydrationPromise = (async () => {
+      try {
+        const [accessToken, refreshToken, cachedStr] = await Promise.all([
+          getToken('nestcu_access_token'),
+          getToken('nestcu_refresh_token'),
+          AsyncStorage.getItem('nestcu_cached_user'),
+        ]);
+
+        let cachedUser = null;
+        if (cachedStr) {
+          try {
+            cachedUser = JSON.parse(cachedStr);
+          } catch (e) {
+            cachedUser = null;
+          }
+        }
+
+        const hasSession = Boolean(cachedUser && (accessToken || refreshToken));
+        set({
+          user: cachedUser || get().user,
+          isAuthenticated: hasSession || Boolean(get().user),
+          isHydrated: true,
+        });
+
+        if (hasSession || accessToken) {
+          import('../utils/pushNotifications')
+            .then((m) => m.syncPushTokenWithBackend())
+            .catch((e) => console.warn('Push sync error:', e?.message));
+        }
+
+        return cachedUser;
+      } catch (e) {
+        set({ isHydrated: true });
+        return null;
+      } finally {
+        hydrationPromise = null;
+      }
+    })();
+
+    return hydrationPromise;
+  },
 
   setAuth: async (user, accessToken, refreshToken) => {
     if (accessToken) await saveToken('nestcu_access_token', accessToken);
@@ -50,16 +99,25 @@ export const useAuthStore = create((set, get) => ({
         await AsyncStorage.setItem('nestcu_cached_user', JSON.stringify(mergedUser));
       } catch (e) {}
     }
-    
+
     set({
       user: mergedUser,
       isAuthenticated: !!mergedUser,
+      isHydrated: true,
     });
 
     if (mergedUser) {
       import('../utils/pushNotifications')
         .then(m => m.syncPushTokenWithBackend())
         .catch(e => console.warn('Push sync error:', e?.message));
+    }
+  },
+
+  updateTokens: async (accessToken, refreshToken) => {
+    if (accessToken) await saveToken('nestcu_access_token', accessToken);
+    if (refreshToken) await saveToken('nestcu_refresh_token', refreshToken);
+    if (get().user) {
+      set({ isAuthenticated: true, isHydrated: true });
     }
   },
 
@@ -143,6 +201,7 @@ export const useAuthStore = create((set, get) => ({
     set({
       user: null,
       isAuthenticated: false,
+      isHydrated: true,
       pendingEmail: null,
       unreadNotificationsCount: 0,
       unreadMessagesCount: 0,

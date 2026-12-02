@@ -1,6 +1,9 @@
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 
+const getJwtAccessSecret = () =>
+  process.env.JWT_ACCESS_SECRET || process.env.JWT_SECRET || 'nestcu_dev_access_secret_key';
+
 const protect = async (req, res, next) => {
   let token;
 
@@ -13,7 +16,7 @@ const protect = async (req, res, next) => {
   }
 
   try {
-    const decoded = jwt.verify(token, process.env.JWT_ACCESS_SECRET);
+    const decoded = jwt.verify(token, getJwtAccessSecret());
     
     // Find user - note the User schema has find middleware to automatically exclude isDeleted/isActive:false
     // but we can query explicitly too

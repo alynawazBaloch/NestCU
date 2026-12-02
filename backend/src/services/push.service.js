@@ -50,6 +50,10 @@ const sendPushNotification = async (userIds, message, preferenceKey = 'rideUpdat
         if (user.notificationSettings[preferenceKey] === false) {
           continue;
         }
+        if ((preferenceKey === 'newMessages' || preferenceKey === 'messages') &&
+            (user.notificationSettings.newMessages === false || user.notificationSettings.messages === false)) {
+          continue;
+        }
       }
 
       // Check quiet hours: hold back non-emergency pushes
@@ -66,9 +70,17 @@ const sendPushNotification = async (userIds, message, preferenceKey = 'rideUpdat
         continue;
       }
 
+      const isMessagePush =
+        preferenceKey === 'newMessages' ||
+        preferenceKey === 'messages' ||
+        message.data?.module === 'messages' ||
+        message.data?.type === 'new_message' ||
+        message.data?.type === 'chat' ||
+        message.data?.type === 'chat_message';
+
       // Hide message preview if enabled
       let pushBody = message.body;
-      if (user.privacySettings?.hideMessagePreviews && (preferenceKey === 'newMessages' || message.data?.module === 'messages' || message.data?.type === 'new_message')) {
+      if (user.privacySettings?.hideMessagePreviews && isMessagePush) {
         pushBody = 'New message received';
       }
 
@@ -79,7 +91,8 @@ const sendPushNotification = async (userIds, message, preferenceKey = 'rideUpdat
         body: pushBody,
         data: message.data || {},
         priority: message.priority || 'high',
-        channelId: 'rides-channel'
+        channelId: message.channelId || (isMessagePush ? 'messages' : 'rides-channel'),
+        badge: typeof message.badge === 'number' ? message.badge : 1
       });
     }
 
@@ -104,43 +117,54 @@ const sendPushNotification = async (userIds, message, preferenceKey = 'rideUpdat
         }
       };
 
-      const req = https.request(options, (res) => {
-        let responseBody = '';
-        res.on('data', (c) => {
-          responseBody += c;
-        });
-        res.on('end', () => {
-          if (res.statusCode >= 200 && res.statusCode < 300) {
-            try {
-              const parsed = JSON.parse(responseBody);
-              if (parsed && Array.isArray(parsed.data)) {
-                parsed.data.forEach((ticket, idx) => {
-                  if (ticket && ticket.status === 'error' && ticket.details && ticket.details.error === 'DeviceNotRegistered') {
-                    const badToken = chunk[idx] ? chunk[idx].to : null;
-                    if (badToken) {
-                      console.log(`DeviceNotRegistered received for token ${badToken.slice(0, 20)}... - clearing user token`);
-                      User.updateMany({ expoPushToken: badToken }, { $set: { expoPushToken: null } }).catch(e => {
-                        console.error('Error clearing unregistered token:', e.message);
-                      });
+      await new Promise((resolve) => {
+        const req = https.request(options, (res) => {
+          let responseBody = '';
+          res.on('data', (c) => {
+            responseBody += c;
+          });
+          res.on('end', () => {
+            if (res.statusCode >= 200 && res.statusCode < 300) {
+              try {
+                const parsed = JSON.parse(responseBody);
+                console.log('[PushService] Expo Push API response:', JSON.stringify(parsed));
+                if (parsed && Array.isArray(parsed.data)) {
+                  parsed.data.forEach((ticket, idx) => {
+                    if (ticket && ticket.status === 'error' && ticket.details && ticket.details.error === 'DeviceNotRegistered') {
+                      const badToken = chunk[idx] ? chunk[idx].to : null;
+                      if (badToken) {
+                        console.log(`DeviceNotRegistered received for token ${badToken.slice(0, 20)}... - clearing user token`);
+                        User.updateMany({ expoPushToken: badToken }, { $set: { expoPushToken: null } }).catch(e => {
+                          console.error('Error clearing unregistered token:', e.message);
+                        });
+                      }
                     }
-                  }
-                });
+                  });
+                }
+              } catch (jsonErr) {
+                console.log('[PushService] Expo Push raw response:', responseBody);
               }
-            } catch (jsonErr) {
-              // response was not JSON
+            } else {
+              console.warn(`[PushService] Expo push send warning (status ${res.statusCode}):`, responseBody);
             }
-          } else {
-            console.warn(`Expo push send warning (status ${res.statusCode}):`, responseBody);
-          }
+            resolve();
+          });
         });
-      });
 
-      req.on('error', (e) => {
-        console.error('Expo push request error:', e.message);
-      });
+        req.setTimeout(5000, () => {
+          console.warn('[PushService] Expo push request timed out');
+          req.destroy();
+          resolve();
+        });
 
-      req.write(dataString);
-      req.end();
+        req.on('error', (e) => {
+          console.error('[PushService] Expo push request error:', e.message);
+          resolve();
+        });
+
+        req.write(dataString);
+        req.end();
+      });
     }
   } catch (err) {
     console.error('Error in sendPushNotification:', err.message);
@@ -189,7 +213,8 @@ const createAppNotification = async ({
   refId = null,
   actor = null,
   data = {},
-  preferenceKey = null
+  preferenceKey = null,
+  skipPush = false
 }) => {
   try {
     const user = await User.findById(userId).select('notificationSettings');
@@ -198,6 +223,10 @@ const createAppNotification = async ({
     // Check preference toggle (e.g. rideUpdates, newMessages, bookInquiries, techInquiries, academicActivity, announcements)
     if (preferenceKey && user.notificationSettings) {
       if (user.notificationSettings[preferenceKey] === false) {
+        return null;
+      }
+      if ((preferenceKey === 'newMessages' || preferenceKey === 'messages') &&
+          (user.notificationSettings.newMessages === false || user.notificationSettings.messages === false)) {
         return null;
       }
     }
@@ -243,18 +272,19 @@ const createAppNotification = async ({
     const populated = await Notification.findById(notif._id).populate('actor', 'name avatarUrl');
     emitToUser(userId, 'notification:new', populated || notif);
 
-    // Send push notification
-    await sendPushNotification(userId, {
-      title,
-      body,
-      data: {
-        ...data,
-        notificationId: notif._id.toString(),
-        type,
-        module,
-        refId: refId ? refId.toString() : null
-      }
-    }, preferenceKey);
+    if (!skipPush) {
+      await sendPushNotification(userId, {
+        title,
+        body,
+        data: {
+          ...data,
+          notificationId: notif._id.toString(),
+          type,
+          module,
+          refId: refId ? refId.toString() : null
+        }
+      }, preferenceKey);
+    }
 
     return notif;
   } catch (err) {
@@ -264,6 +294,7 @@ const createAppNotification = async ({
 };
 
 module.exports = {
+  sendPush: sendPushNotification,
   sendPushNotification,
   sendAdminEmergencyPush,
   createAppNotification

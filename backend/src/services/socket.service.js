@@ -101,7 +101,10 @@ const initSocket = (server) => {
       // Remove Bearer prefix if it exists
       const actualToken = token.startsWith('Bearer ') ? token.split(' ')[1] : token;
 
-      const decoded = jwt.verify(actualToken, process.env.JWT_ACCESS_SECRET);
+      const decoded = jwt.verify(
+        actualToken,
+        process.env.JWT_ACCESS_SECRET || process.env.JWT_SECRET || 'nestcu_dev_access_secret_key'
+      );
       
       const user = await User.findById(decoded.id);
 
@@ -413,6 +416,17 @@ const isUserOnline = (userId) => {
   return Boolean(room && room.size > 0);
 };
 
+const isUserInRoom = (roomName, userId) => {
+  if (!io || !roomName || !userId) return false;
+  const roomSockets = io.sockets.adapter?.rooms?.get(roomName);
+  const userSockets = io.sockets.adapter?.rooms?.get(`user:${userId.toString()}`);
+  if (!roomSockets || !userSockets) return false;
+  for (const sid of userSockets) {
+    if (roomSockets.has(sid)) return true;
+  }
+  return false;
+};
+
 const emitToRoom = (room, event, data) => {
   if (io) {
     io.to(room).emit(event, data);
@@ -437,6 +451,7 @@ module.exports = {
   initSocket,
   getIo,
   isUserOnline,
+  isUserInRoom,
   emitToRoom,
   emitToUser,
   getDriverLocation,

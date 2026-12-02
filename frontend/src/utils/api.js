@@ -200,8 +200,8 @@ api.interceptors.response.use(
     if (error.response && error.response.status === 401 && !isAuthEndpoint) {
       const errorCode = error.response.data?.code;
 
-      // Attempt single-flight refresh only when access token expired and request hasn't been retried
-      if (errorCode === 'TOKEN_EXPIRED' && !originalRequest._retry) {
+      // Attempt single-flight refresh before ever logging the user out (unless explicitly revoked)
+      if (errorCode !== 'TOKEN_REVOKED' && !originalRequest._retry) {
         if (isRefreshing) {
           return new Promise((resolve, reject) => {
             failedQueue.push({ resolve, reject });
@@ -228,13 +228,17 @@ api.interceptors.response.use(
           const response = await axios.post(
             `${API_URL}/auth/refresh-token`,
             { token: refreshToken },
-            { timeout: 45000 }
+            { timeout: 60000 }
           );
 
-          const { accessToken, refreshToken: newRefreshToken } = response.data;
+          const { accessToken, refreshToken: newRefreshToken, user: refreshedUser } = response.data;
 
           await saveToken('nestcu_access_token', accessToken);
           await saveToken('nestcu_refresh_token', newRefreshToken);
+          await useAuthStore.getState().updateTokens(accessToken, newRefreshToken);
+          if (refreshedUser) {
+            useAuthStore.getState().syncUserSnapshot(refreshedUser);
+          }
 
           api.defaults.headers.common['Authorization'] = `Bearer ${accessToken}`;
           originalRequest.headers['Authorization'] = `Bearer ${accessToken}`;
@@ -247,7 +251,7 @@ api.interceptors.response.use(
           processQueue(refreshError, null);
           isRefreshing = false;
 
-          // Network errors are not logout: only clear auth on real 401/403 or missing refresh token.
+          // Never log out on network errors, timeouts, or 5xx Render cold-starts
           const isAuthRejection =
             refreshError.isMissingRefreshToken ||
             (refreshError.response && (refreshError.response.status === 401 || refreshError.response.status === 403));
@@ -260,8 +264,10 @@ api.interceptors.response.use(
         }
       }
 
-      // Non-expired 401 (e.g., INVALID_TOKEN, TOKEN_REVOKED, or retried request still 401): clear invalid session
-      await handleInvalidSession(originalRequest);
+      // Only clear session if already retried or explicitly revoked
+      if (errorCode === 'TOKEN_REVOKED' || originalRequest._retry) {
+        await handleInvalidSession(originalRequest);
+      }
     }
 
     return Promise.reject(error);

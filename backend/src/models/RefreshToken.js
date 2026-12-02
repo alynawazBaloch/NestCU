@@ -21,6 +21,10 @@ const refreshTokenSchema = new mongoose.Schema({
     type: Boolean,
     default: false
   },
+  usedAt: {
+    type: Date,
+    default: null
+  },
   expiresAt: {
     type: Date,
     required: true,

@@ -4,8 +4,8 @@ const { protect } = require('../middleware/auth.middleware');
 const Conversation = require('../models/Conversation');
 const Message = require('../models/Message');
 const User = require('../models/User');
-const { emitToRoom, isUserOnline } = require('../services/socket.service');
-const { sendPushNotification, createAppNotification } = require('../services/push.service');
+const { emitToRoom, isUserOnline, isUserInRoom } = require('../services/socket.service');
+const { sendPush, createAppNotification } = require('../services/push.service');
 
 // GET /api/conversations - list all conversations for user
 router.get('/', protect, async (req, res, next) => {
@@ -203,19 +203,40 @@ router.post('/:id/messages', protect, async (req, res, next) => {
       });
     }
 
-    // Send in-app notification & push notification to recipient
+    // Send in-app notification & background push notification if recipient isn't inside this active chat room
     if (otherParticipantId) {
+      const previewBody = text.trim() ? (text.length > 80 ? `${text.slice(0, 77)}...` : text) : 'Sent an image';
       await createAppNotification({
         userId: otherParticipantId,
         type: 'new_message',
         module: 'messages',
         title: `${req.user.name || 'Student'}: 💬 New Message`,
-        body: text.length > 80 ? `${text.slice(0, 77)}...` : text,
+        body: previewBody,
         refId: conversation._id,
         actor: req.user._id,
-        data: { conversationId: conversation._id, type: 'chat_message', module: 'messages' },
-        preferenceKey: 'newMessages'
+        data: { conversationId: conversation._id.toString(), type: 'chat', module: 'messages' },
+        preferenceKey: 'newMessages',
+        skipPush: true
       });
+
+      const recipientInActiveChat = isUserInRoom(`conversation:${conversation._id}`, otherParticipantId);
+      if (!recipientInActiveChat) {
+        await sendPush(
+          [otherParticipantId],
+          {
+            title: req.user.name || 'New Message',
+            body: previewBody,
+            data: {
+              conversationId: conversation._id.toString(),
+              type: 'chat',
+              module: 'messages',
+              senderName: req.user.name || 'Student'
+            },
+            channelId: 'messages'
+          },
+          'newMessages'
+        );
+      }
     }
 
     res.status(201).json({ message: populatedMessage });
