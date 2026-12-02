@@ -21,12 +21,24 @@ const messageSchema = new mongoose.Schema({
     type: String,
     default: null
   },
-  readBy: [
-    {
-      type: mongoose.Schema.Types.ObjectId,
-      ref: 'User'
-    }
-  ],
+  deliveredTo: {
+    type: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'User'
+      }
+    ],
+    default: []
+  },
+  readBy: {
+    type: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'User'
+      }
+    ],
+    default: []
+  },
   isActive: {
     type: Boolean,
     default: true

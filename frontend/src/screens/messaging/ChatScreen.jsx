@@ -8,28 +8,34 @@ import {
   TouchableOpacity,
   ActivityIndicator,
   KeyboardAvoidingView,
+  Keyboard,
   Platform,
   Alert,
   Image,
   ScrollView
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Animated, { FadeInRight, FadeInLeft, FadeInDown } from 'react-native-reanimated';
-import { Feather } from '@expo/vector-icons';
+import { Feather, Ionicons } from '@expo/vector-icons';
 import { Image as ExpoImage } from 'expo-image';
-import { colors, spacing, typography, radii, shadows } from '../../theme';
+import { colors, spacing, typography, radii, shadows, getTheme } from '../../theme';
 import api, { resolveMediaUrl } from '../../utils/api';
 import { useAuthStore } from '../../store/authStore';
 import { useSocket } from '../../context/SocketContext';
 import GlassCard from '../../components/glass/GlassCard';
 
 const CAMPUS_MEETUP_POINTS = ['Library', 'Main Cafeteria', 'Admin Block Lobby', 'Student Center'];
+const toIdStr = (val) => (val?._id || val)?.toString() || '';
 
 export default function ChatScreen({ route, navigation }) {
   const { conversationId, recipientId, recipientName, recipientAvatar, context } = route.params;
+  const insets = useSafeAreaInsets();
   const currentUser = useAuthStore(state => state.user);
-  const { joinRoom, leaveRoom, on, off, emit } = useSocket();
+  const isDark = useAuthStore(state => state.isDark);
+  const theme = getTheme(isDark);
+  const activeColors = theme.colors;
+  const { joinRoom, leaveRoom, on, off, emit, isConnected } = useSocket();
 
   const [loading, setLoading] = useState(true);
   const [messages, setMessages] = useState([]);
@@ -37,6 +43,11 @@ export default function ChatScreen({ route, navigation }) {
   const [sending, setSending] = useState(false);
   const [attachedImage, setAttachedImage] = useState(null);
   const [headerAvatarError, setHeaderAvatarError] = useState(false);
+
+  // Android keyboard height tracking for reliable WhatsApp-style input lift
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
+  const baseContainerHeightRef = useRef(0);
+  const [currentContainerHeight, setCurrentContainerHeight] = useState(0);
 
   // Safety tip & Offer negotiation state
   const [safetyTipDismissed, setSafetyTipDismissed] = useState(true);
@@ -50,6 +61,28 @@ export default function ChatScreen({ route, navigation }) {
   const typingTimeoutRef = useRef(null);
 
   const flatListRef = useRef(null);
+  const myId = toIdStr(currentUser?._id || currentUser?.id);
+  const otherId = toIdStr(recipientId);
+
+  useEffect(() => {
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+
+    const showSub = Keyboard.addListener(showEvent, (e) => {
+      const nextHeight = e?.endCoordinates?.height || 0;
+      setKeyboardHeight(nextHeight);
+      setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 80);
+    });
+
+    const hideSub = Keyboard.addListener(hideEvent, () => {
+      setKeyboardHeight(0);
+    });
+
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, []);
 
   const fetchActiveOffer = async () => {
     if (context?.module === 'tech' && context?.refId) {
@@ -70,8 +103,9 @@ export default function ChatScreen({ route, navigation }) {
       const res = await api.get(`/conversations/${conversationId}/messages`);
       setMessages(res.data.messages || []);
       
-      // Mark as read on mount
-      await api.put(`/conversations/${conversationId}/read`);
+      // Mark as read on mount via REST and Socket
+      await api.put(`/conversations/${conversationId}/read`).catch(() => {});
+      emit('conversation:read', { conversationId });
     } catch (err) {
       console.error('Error fetching chat messages:', err);
     } finally {
@@ -88,45 +122,121 @@ export default function ChatScreen({ route, navigation }) {
       });
       fetchActiveOffer();
     }
+  }, [conversationId]);
 
-    // Join room
+  useEffect(() => {
+    // Join room & ensure read state syncs whenever socket connects
     joinRoom('conversation', conversationId);
+    if (isConnected) {
+      emit('conversation:read', { conversationId });
+    }
 
     // Listen to incoming messages
     const handleNewMessage = (msg) => {
-      if (msg.conversation === conversationId) {
-        setMessages(prev => [...prev, msg]);
-        // Auto mark read via api
-        api.put(`/conversations/${conversationId}/read`).catch(e => {});
-        // Scroll to bottom
-        setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 100);
+      if (toIdStr(msg?.conversation) !== toIdStr(conversationId)) return;
+
+      const msgId = toIdStr(msg._id);
+      const senderId = toIdStr(msg.sender);
+
+      setMessages(prev => {
+        if (msgId && prev.some(m => toIdStr(m._id) === msgId)) {
+          return prev.map(m => (toIdStr(m._id) === msgId ? { ...m, ...msg } : m));
+        }
+        if (senderId === myId) {
+          const tempIdx = prev.findIndex(
+            m => typeof m._id === 'string' && m._id.startsWith('temp-') && m.text === msg.text
+          );
+          if (tempIdx !== -1) {
+            const copy = [...prev];
+            copy[tempIdx] = msg;
+            return copy;
+          }
+        }
+        return [...prev, msg];
+      });
+
+      if (senderId && senderId !== myId) {
+        emit('message:ack_delivered', { conversationId, messageIds: msgId ? [msgId] : [] });
+        emit('conversation:read', { conversationId });
+        api.put(`/conversations/${conversationId}/read`).catch(() => {});
       }
+
+      setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 100);
+    };
+
+    const handleMessageDelivered = (data) => {
+      if (toIdStr(data?.conversationId) !== toIdStr(conversationId)) return;
+      const deliveredUserId = toIdStr(data?.userId);
+      if (!deliveredUserId) return;
+      const targetIds = Array.isArray(data?.messageIds) ? data.messageIds.map(toIdStr) : null;
+
+      setMessages(prev =>
+        prev.map(msg => {
+          const mId = toIdStr(msg._id);
+          if (targetIds && targetIds.length > 0 && !targetIds.includes(mId)) {
+            return msg;
+          }
+          const existing = (msg.deliveredTo || []).map(toIdStr);
+          if (existing.includes(deliveredUserId)) return msg;
+          return { ...msg, deliveredTo: [...(msg.deliveredTo || []), deliveredUserId] };
+        })
+      );
+    };
+
+    const handleMessageRead = (data) => {
+      if (toIdStr(data?.conversationId) !== toIdStr(conversationId)) return;
+      const readerId = toIdStr(data?.readByUserId);
+      if (!readerId) return;
+
+      setMessages(prev =>
+        prev.map(msg => {
+          if (toIdStr(msg.sender) === readerId) return msg;
+          const existingDelivered = (msg.deliveredTo || []).map(toIdStr);
+          const existingRead = (msg.readBy || []).map(toIdStr);
+          if (existingRead.includes(readerId) && existingDelivered.includes(readerId)) {
+            return msg;
+          }
+          return {
+            ...msg,
+            deliveredTo: existingDelivered.includes(readerId)
+              ? msg.deliveredTo
+              : [...(msg.deliveredTo || []), readerId],
+            readBy: existingRead.includes(readerId)
+              ? msg.readBy
+              : [...(msg.readBy || []), readerId],
+          };
+        })
+      );
     };
 
     // Listen to typing status
     const handleTypingStart = (data) => {
-      if (data.conversationId === conversationId) {
+      if (toIdStr(data?.conversationId) === toIdStr(conversationId) && toIdStr(data?.userId) !== myId) {
         setIsRecipientTyping(true);
       }
     };
 
     const handleTypingStop = (data) => {
-      if (data.conversationId === conversationId) {
+      if (toIdStr(data?.conversationId) === toIdStr(conversationId) && toIdStr(data?.userId) !== myId) {
         setIsRecipientTyping(false);
       }
     };
 
     on('message:new', handleNewMessage);
+    on('message:delivered', handleMessageDelivered);
+    on('message:read', handleMessageRead);
     on('typing:start', handleTypingStart);
     on('typing:stop', handleTypingStop);
 
     return () => {
       leaveRoom('conversation', conversationId);
       off('message:new', handleNewMessage);
+      off('message:delivered', handleMessageDelivered);
+      off('message:read', handleMessageRead);
       off('typing:start', handleTypingStart);
       off('typing:stop', handleTypingStop);
     };
-  }, [conversationId]);
+  }, [conversationId, isConnected, myId]);
 
   // Handle typing emitters
   const handleTextChange = (text) => {
@@ -164,10 +274,11 @@ export default function ChatScreen({ route, navigation }) {
     const optimisticMsg = {
       _id: tempId,
       conversation: conversationId,
-      sender: currentUser._id,
+      sender: myId,
       text: messageText,
       attachment: attachmentUrl || null,
-      readBy: [currentUser._id],
+      deliveredTo: [],
+      readBy: [myId],
       createdAt: new Date().toISOString()
     };
 
@@ -177,10 +288,23 @@ export default function ChatScreen({ route, navigation }) {
     setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 100);
 
     try {
-      await api.post(`/conversations/${conversationId}/messages`, {
+      const res = await api.post(`/conversations/${conversationId}/messages`, {
         text: messageText,
         attachment: attachmentUrl
       });
+      const savedMsg = res.data?.message;
+      if (savedMsg?._id) {
+        const savedId = toIdStr(savedMsg._id);
+        setMessages(prev => {
+          const alreadyHasSaved = prev.some(m => toIdStr(m._id) === savedId);
+          if (alreadyHasSaved) {
+            return prev
+              .filter(m => m._id !== tempId)
+              .map(m => (toIdStr(m._id) === savedId ? { ...savedMsg, ...m, _id: savedMsg._id } : m));
+          }
+          return prev.map(m => (m._id === tempId ? savedMsg : m));
+        });
+      }
     } catch (err) {
       console.error('Failed to send message:', err);
       Alert.alert('Error', 'Message failed to send.');
@@ -215,20 +339,32 @@ export default function ChatScreen({ route, navigation }) {
   };
 
   const renderMessageItem = ({ item, index }) => {
-    const isMe = item.sender === currentUser?._id || item.sender?._id === currentUser?._id;
-    const isRead = item.readBy?.includes(recipientId);
+    const isMe = toIdStr(item.sender) === myId;
+    const isRead = (item.readBy || []).some(id => {
+      const idStr = toIdStr(id);
+      return otherId ? idStr === otherId : idStr !== myId;
+    });
+    const isDelivered =
+      !isRead &&
+      (item.deliveredTo || []).some(id => {
+        const idStr = toIdStr(id);
+        return otherId ? idStr === otherId : idStr !== myId;
+      });
 
     // Grouping check: if same sender as previous message within 2 minutes
     const prevMsg = messages[index - 1];
     let isGrouped = false;
     if (prevMsg) {
-      const prevSender = prevMsg.sender?._id || prevMsg.sender;
-      const currSender = item.sender?._id || item.sender;
+      const prevSender = toIdStr(prevMsg.sender);
+      const currSender = toIdStr(item.sender);
       const timeDiff = (new Date(item.createdAt) - new Date(prevMsg.createdAt)) / 1000 / 60; // in minutes
       if (prevSender === currSender && timeDiff < 2) {
         isGrouped = true;
       }
     }
+
+    const tickIconName = isRead || isDelivered ? 'checkmark-done' : 'checkmark';
+    const tickColor = isRead ? '#38BDF8' : 'rgba(226, 232, 240, 0.78)';
 
     return (
       <Animated.View 
@@ -239,35 +375,43 @@ export default function ChatScreen({ route, navigation }) {
           isGrouped && { marginTop: 2 }
         ]}
       >
-        <View style={{ maxWidth: '75%' }}>
+        <View style={{ maxWidth: '78%' }}>
           <View style={[
             styles.bubble, 
-            isMe ? styles.myBubble : styles.otherBubble,
+            isMe ? styles.myBubble : [
+              styles.otherBubble,
+              {
+                backgroundColor: isDark ? activeColors.surfaceAlt : colors.surface,
+                borderColor: activeColors.border,
+              }
+            ],
             isGrouped && (isMe ? styles.myGroupedBubble : styles.otherGroupedBubble)
           ]}>
             {resolveMediaUrl(item.attachment) ? (
               <Image source={{ uri: resolveMediaUrl(item.attachment) }} style={styles.bubbleImage} />
             ) : null}
-            <Text style={[styles.messageText, isMe ? styles.myMessageText : styles.otherMessageText]}>
+            <Text style={[styles.messageText, isMe ? styles.myMessageText : { color: activeColors.text }]}>
               {item.text}
             </Text>
-          </View>
-          
-          {!isGrouped && (
-            <View style={[styles.timeRow, isMe && { justifyContent: 'flex-end' }]}>
-              <Text style={styles.messageTime}>
+            <View style={styles.bubbleMetaRow}>
+              <Text
+                style={[
+                  styles.messageTime,
+                  isMe ? styles.myMessageTime : { color: activeColors.textSecondary },
+                ]}
+              >
                 {new Date(item.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
               </Text>
               {isMe && (
-                <Feather 
-                  name="check" 
-                  size={12} 
-                  color={isRead ? colors.primary : colors.textSecondary} 
-                  style={{ marginLeft: 2 }}
+                <Ionicons
+                  name={tickIconName}
+                  size={14}
+                  color={tickColor}
+                  style={styles.tickIcon}
                 />
               )}
             </View>
-          )}
+          </View>
         </View>
       </Animated.View>
     );
@@ -376,20 +520,51 @@ export default function ChatScreen({ route, navigation }) {
     }
   };
 
-  const myId = (currentUser?._id || currentUser?.id)?.toString();
   const recipientMsgAvatar = messages.find(
-    (m) => (m.sender?._id || m.sender)?.toString() !== myId && m.sender?.avatarUrl
+    (m) => toIdStr(m.sender) !== myId && m.sender?.avatarUrl
   )?.sender?.avatarUrl;
   const resolvedRecipientAvatar = !headerAvatarError
     ? resolveMediaUrl(recipientAvatar || recipientMsgAvatar)
     : null;
 
+  const osShrink =
+    keyboardHeight > 0 && baseContainerHeightRef.current > 0 && currentContainerHeight > 0
+      ? Math.max(0, baseContainerHeightRef.current - currentContainerHeight)
+      : 0;
+  const androidBottomPadding =
+    Platform.OS === 'android'
+      ? keyboardHeight > 0
+        ? Math.max(0, keyboardHeight - osShrink - insets.bottom)
+        : Math.max(8 - insets.bottom, 0)
+      : 0;
+
   return (
-    <SafeAreaView style={styles.container}>
+    <SafeAreaView
+      edges={['top', 'bottom']}
+      onLayout={(e) => {
+        const h = e.nativeEvent.layout.height;
+        if (keyboardHeight === 0 && h > baseContainerHeightRef.current) {
+          baseContainerHeightRef.current = h;
+        }
+        setCurrentContainerHeight(h);
+      }}
+      style={[
+        styles.container,
+        { backgroundColor: activeColors.background, paddingBottom: androidBottomPadding }
+      ]}
+    >
       {/* Header */}
-      <View style={styles.header}>
+      <View
+        style={[
+          styles.header,
+          {
+            backgroundColor: isDark ? activeColors.surfaceAlt : colors.surface,
+            borderBottomColor: activeColors.border
+          }
+        ]}
+      >
         <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backBtn}>
-          <Feather name="arrow-left" size={24} color={colors.text} />
+          <Feather name="arrow-left" size={24} color={activeColors.text} />
         </TouchableOpacity>
         <TouchableOpacity
           style={styles.headerProfileBtn}
@@ -413,11 +588,13 @@ export default function ChatScreen({ route, navigation }) {
             )}
           </View>
           <View style={styles.headerTitleContainer}>
-            <Text style={styles.headerTitle} numberOfLines={1}>{recipientName || 'Student Chat'}</Text>
+            <Text style={[styles.headerTitle, { color: activeColors.text }]} numberOfLines={1}>
+              {recipientName || 'Student Chat'}
+            </Text>
             {context?.subject && (
               <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 2 }}>
                 {renderContextIcon(context.module)}
-                <Text style={styles.headerSub} numberOfLines={1}>
+                <Text style={[styles.headerSub, { color: activeColors.textSecondary }]} numberOfLines={1}>
                   {context.subject}
                 </Text>
               </View>
@@ -610,7 +787,8 @@ export default function ChatScreen({ route, navigation }) {
 
       <KeyboardAvoidingView 
         style={{ flex: 1 }} 
-        behavior={Platform.OS === 'ios' ? 'padding' : null}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? 8 : 0}
       >
         {loading ? (
           <View style={styles.loadingContainer}>
@@ -623,6 +801,7 @@ export default function ChatScreen({ route, navigation }) {
             keyExtractor={(item) => item._id}
             renderItem={renderMessageItem}
             contentContainerStyle={styles.messagesList}
+            keyboardShouldPersistTaps="handled"
             onContentSizeChange={() => flatListRef.current?.scrollToEnd({ animated: true })}
             onLayout={() => flatListRef.current?.scrollToEnd({ animated: true })}
           />
@@ -631,13 +810,23 @@ export default function ChatScreen({ route, navigation }) {
         {/* Recipient Typing Indicator */}
         {isRecipientTyping && (
           <View style={styles.typingIndicator}>
-            <Text style={styles.typingText}>{recipientName} is typing...</Text>
+            <Text style={[styles.typingText, { color: activeColors.textSecondary }]}>
+              {recipientName} is typing...
+            </Text>
           </View>
         )}
 
         {/* Image Attachment Preview */}
         {attachedImage && (
-          <View style={styles.attachmentPreview}>
+          <View
+            style={[
+              styles.attachmentPreview,
+              {
+                backgroundColor: isDark ? activeColors.surfaceAlt : colors.surface,
+                borderTopColor: activeColors.border
+              }
+            ]}
+          >
             <Image source={{ uri: attachedImage }} style={styles.previewThumb} />
             <TouchableOpacity onPress={handleRemoveImage} style={styles.removePreviewBtn}>
               <Feather name="x" size={16} color="#fff" />
@@ -646,23 +835,43 @@ export default function ChatScreen({ route, navigation }) {
         )}
 
         {/* Input Bar */}
-        <View style={styles.inputBar}>
+        <View
+          style={[
+            styles.inputBar,
+            {
+              backgroundColor: isDark ? activeColors.surfaceAlt : colors.surface,
+              borderTopColor: activeColors.border
+            }
+          ]}
+        >
           <TouchableOpacity onPress={handleAttachImageMock} style={styles.attachBtn}>
-            <Feather name="image" size={20} color={colors.textSecondary} />
+            <Feather name="image" size={20} color={activeColors.textSecondary} />
           </TouchableOpacity>
           
           <TextInput
-            placeholder="Type a message..."
+            placeholder="Message"
             value={inputText}
             onChangeText={handleTextChange}
-            style={styles.chatInput}
+            style={[
+              styles.chatInput,
+              {
+                backgroundColor: isDark ? '#0F172A' : '#F1F5F9',
+                color: activeColors.text,
+                borderColor: activeColors.border
+              }
+            ]}
             multiline
-            maxHeight={80}
-            placeholderTextColor={colors.textSecondary}
+            maxHeight={110}
+            placeholderTextColor={isDark ? '#94A3B8' : '#64748B'}
           />
           
           <TouchableOpacity 
-            style={[styles.sendBtn, (!inputText.trim() && !attachedImage) && styles.sendBtnDisabled]} 
+            style={[
+              styles.sendBtn,
+              (!inputText.trim() && !attachedImage) && {
+                backgroundColor: isDark ? '#334155' : colors.textSecondary
+              }
+            ]} 
             onPress={handleSend}
             disabled={(!inputText.trim() && !attachedImage) || sending}
           >
@@ -745,11 +954,13 @@ const styles = StyleSheet.create({
   bubble: { 
     borderRadius: radii.lg, 
     paddingHorizontal: spacing.md, 
-    paddingVertical: spacing.sm, 
+    paddingTop: spacing.sm,
+    paddingBottom: 6,
+    minWidth: 74,
     ...shadows.card 
   },
   myBubble: { 
-    backgroundColor: colors.primary, 
+    backgroundColor: colors.primaryDark, 
     borderBottomRightRadius: radii.xs 
   },
   otherBubble: { 
@@ -771,8 +982,16 @@ const styles = StyleSheet.create({
   myMessageText: { color: '#fff' },
   otherMessageText: { color: colors.text },
   
-  timeRow: { flexDirection: 'row', alignItems: 'center', marginTop: 2, marginRight: spacing.xs },
-  messageTime: { fontSize: 8, color: colors.textSecondary },
+  bubbleMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    marginTop: 3,
+    gap: 3
+  },
+  messageTime: { fontSize: 10, color: colors.textSecondary },
+  myMessageTime: { color: 'rgba(226, 232, 240, 0.85)' },
+  tickIcon: { marginLeft: 1 },
 
   typingIndicator: { paddingHorizontal: spacing.xl, paddingVertical: spacing.xs, backgroundColor: 'transparent' },
   typingText: { fontSize: 11, color: colors.textSecondary, fontStyle: 'italic' },
@@ -797,7 +1016,7 @@ const styles = StyleSheet.create({
 
   inputBar: { 
     flexDirection: 'row', 
-    alignItems: 'center', 
+    alignItems: 'flex-end', 
     gap: spacing.sm, 
     paddingHorizontal: spacing.base, 
     paddingVertical: spacing.sm, 
@@ -805,25 +1024,29 @@ const styles = StyleSheet.create({
     borderTopWidth: 1, 
     borderTopColor: colors.border 
   },
-  attachBtn: { padding: spacing.xs },
+  attachBtn: { padding: spacing.xs, marginBottom: 4 },
   chatInput: { 
     flex: 1, 
     backgroundColor: colors.background, 
-    borderRadius: radii.full, 
+    borderRadius: radii.xl, 
+    borderWidth: 1,
+    borderColor: colors.border,
     paddingHorizontal: spacing.base, 
-    paddingVertical: 8, 
+    paddingVertical: Platform.OS === 'ios' ? 10 : 8, 
     ...typography.body, 
     color: colors.text,
-    maxHeight: 80,
+    minHeight: 40,
+    maxHeight: 110,
     textAlignVertical: 'center' 
   },
   sendBtn: { 
-    width: 36, 
-    height: 36, 
+    width: 38, 
+    height: 38, 
     borderRadius: radii.full, 
     backgroundColor: colors.primary, 
     alignItems: 'center', 
-    justifyContent: 'center' 
+    justifyContent: 'center',
+    marginBottom: 1
   },
   sendBtnDisabled: { backgroundColor: colors.textSecondary },
 

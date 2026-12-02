@@ -4,7 +4,7 @@ const { protect } = require('../middleware/auth.middleware');
 const Conversation = require('../models/Conversation');
 const Message = require('../models/Message');
 const User = require('../models/User');
-const { emitToRoom } = require('../services/socket.service');
+const { emitToRoom, isUserOnline } = require('../services/socket.service');
 const { sendPushNotification, createAppNotification } = require('../services/push.service');
 
 // GET /api/conversations - list all conversations for user
@@ -103,6 +103,33 @@ router.get('/:id/messages', protect, async (req, res, next) => {
       .populate('sender', 'name email avatarUrl department yearOfStudy')
       .sort({ createdAt: 1 });
 
+    // Mark incoming undelivered messages as delivered when recipient fetches the thread
+    const undeliveredIds = messages
+      .filter(
+        m =>
+          m.sender &&
+          (m.sender._id || m.sender).toString() !== req.user._id.toString() &&
+          !(m.deliveredTo || []).some(id => id.toString() === req.user._id.toString())
+      )
+      .map(m => m._id);
+
+    if (undeliveredIds.length > 0) {
+      await Message.updateMany(
+        { _id: { $in: undeliveredIds } },
+        { $addToSet: { deliveredTo: req.user._id } }
+      );
+      for (const msg of messages) {
+        if (undeliveredIds.some(id => id.toString() === msg._id.toString())) {
+          msg.deliveredTo = [...(msg.deliveredTo || []), req.user._id];
+        }
+      }
+      emitToRoom(`conversation:${conversation._id}`, 'message:delivered', {
+        conversationId: conversation._id.toString(),
+        messageIds: undeliveredIds.map(id => id.toString()),
+        userId: req.user._id.toString()
+      });
+    }
+
     res.status(200).json({ messages });
   } catch (err) {
     next(err);
@@ -130,11 +157,18 @@ router.post('/:id/messages', protect, async (req, res, next) => {
       return res.status(400).json({ error: 'Message text cannot exceed 1000 characters.' });
     }
 
+    const otherParticipantId = conversation.participants
+      .find(id => id.toString() !== req.user._id.toString())
+      ?.toString();
+
+    const recipientOnline = Boolean(otherParticipantId && isUserOnline(otherParticipantId));
+
     const message = new Message({
       conversation: conversation._id,
       sender: req.user._id,
       text: text.trim(),
       attachment: attachment || null,
+      deliveredTo: recipientOnline ? [otherParticipantId] : [],
       readBy: [req.user._id]
     });
 
@@ -147,13 +181,11 @@ router.post('/:id/messages', protect, async (req, res, next) => {
       createdAt: message.createdAt
     };
 
-    const otherParticipantId = conversation.participants
-      .find(id => id.toString() !== req.user._id.toString())
-      .toString();
-
     // Map unread counts
-    const currentUnread = conversation.unreadCounts.get(otherParticipantId) || 0;
-    conversation.unreadCounts.set(otherParticipantId, currentUnread + 1);
+    if (otherParticipantId) {
+      const currentUnread = conversation.unreadCounts.get(otherParticipantId) || 0;
+      conversation.unreadCounts.set(otherParticipantId, currentUnread + 1);
+    }
 
     await conversation.save();
 
@@ -163,18 +195,28 @@ router.post('/:id/messages', protect, async (req, res, next) => {
     // Broadcast message via Socket.io message:new
     emitToRoom(`conversation:${conversation._id}`, 'message:new', populatedMessage);
 
+    if (recipientOnline) {
+      emitToRoom(`conversation:${conversation._id}`, 'message:delivered', {
+        conversationId: conversation._id.toString(),
+        messageIds: [message._id.toString()],
+        userId: otherParticipantId
+      });
+    }
+
     // Send in-app notification & push notification to recipient
-    await createAppNotification({
-      userId: otherParticipantId,
-      type: 'new_message',
-      module: 'messages',
-      title: `${req.user.name || 'Student'}: 💬 New Message`,
-      body: text.length > 80 ? `${text.slice(0, 77)}...` : text,
-      refId: conversation._id,
-      actor: req.user._id,
-      data: { conversationId: conversation._id, type: 'chat_message', module: 'messages' },
-      preferenceKey: 'newMessages'
-    });
+    if (otherParticipantId) {
+      await createAppNotification({
+        userId: otherParticipantId,
+        type: 'new_message',
+        module: 'messages',
+        title: `${req.user.name || 'Student'}: 💬 New Message`,
+        body: text.length > 80 ? `${text.slice(0, 77)}...` : text,
+        refId: conversation._id,
+        actor: req.user._id,
+        data: { conversationId: conversation._id, type: 'chat_message', module: 'messages' },
+        preferenceKey: 'newMessages'
+      });
+    }
 
     res.status(201).json({ message: populatedMessage });
   } catch (err) {
@@ -190,15 +232,34 @@ router.put('/:id/read', protect, async (req, res, next) => {
       return res.status(404).json({ error: 'Conversation not found.' });
     }
 
+    if (!conversation.participants.map(id => id.toString()).includes(req.user._id.toString())) {
+      return res.status(403).json({ error: 'You are not authorized to access this conversation.' });
+    }
+
     // Reset unread counts for current user
     conversation.unreadCounts.set(req.user._id.toString(), 0);
     await conversation.save();
 
-    // Optionally mark messages as read
+    const unreadMessages = await Message.find({
+      conversation: conversation._id,
+      sender: { $ne: req.user._id },
+      readBy: { $ne: req.user._id }
+    }).select('_id');
+
+    const unreadIds = unreadMessages.map(m => m._id.toString());
+
+    // Mark messages as delivered & read
     await Message.updateMany(
       { conversation: conversation._id, sender: { $ne: req.user._id } },
-      { $addToSet: { readBy: req.user._id } }
+      { $addToSet: { deliveredTo: req.user._id, readBy: req.user._id } }
     );
+
+    emitToRoom(`conversation:${conversation._id}`, 'message:read', {
+      conversationId: conversation._id.toString(),
+      readByUserId: req.user._id.toString(),
+      messageIds: unreadIds,
+      readAt: new Date()
+    });
 
     res.status(200).json({ message: 'Conversation marked as read.' });
   } catch (err) {

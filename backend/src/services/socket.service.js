@@ -4,11 +4,79 @@ const mongoose = require('mongoose');
 const User = require('../models/User');
 const Ride = require('../models/Ride');
 const Conversation = require('../models/Conversation');
+const Message = require('../models/Message');
 const StudyGroup = require('../models/StudyGroup');
 
 let io;
 // In-memory cache of live driver locations: rideId -> { coords: { latitude, longitude, heading, speed }, updatedAt }
 const driverLocations = new Map();
+
+const verifyConversationParticipant = async (socket, conversationId, ack) => {
+  if (!conversationId || !mongoose.isValidObjectId(conversationId)) {
+    if (typeof ack === 'function') ack({ success: false, error: 'Invalid conversation ID' });
+    socket.emit('error', { message: 'Invalid conversation ID' });
+    return null;
+  }
+
+  const conversation = await Conversation.findById(conversationId).select('participants unreadCounts isActive isDeleted');
+  if (!conversation || conversation.isDeleted || !conversation.isActive) {
+    if (typeof ack === 'function') ack({ success: false, error: 'Conversation not found' });
+    socket.emit('error', { message: 'Conversation not found' });
+    return null;
+  }
+
+  const isParticipant = conversation.participants.some(
+    p => p.toString() === socket.user._id.toString()
+  );
+
+  if (!isParticipant) {
+    if (typeof ack === 'function') ack({ success: false, error: 'Unauthorized to join conversation' });
+    socket.emit('error', { message: 'Unauthorized to join conversation' });
+    return null;
+  }
+
+  return conversation;
+};
+
+const markPendingMessagesDeliveredForUser = async (userId) => {
+  try {
+    const userConversations = await Conversation.find({ participants: userId }).select('_id');
+    if (!userConversations.length) return;
+
+    const convIds = userConversations.map(c => c._id);
+    const pendingMsgs = await Message.find({
+      conversation: { $in: convIds },
+      sender: { $ne: userId },
+      deliveredTo: { $ne: userId }
+    }).select('_id conversation');
+
+    if (!pendingMsgs.length) return;
+
+    const pendingIds = pendingMsgs.map(m => m._id);
+    await Message.updateMany(
+      { _id: { $in: pendingIds } },
+      { $addToSet: { deliveredTo: userId } }
+    );
+
+    // Group by conversation to emit message:delivered per room
+    const byConversation = new Map();
+    for (const msg of pendingMsgs) {
+      const convId = msg.conversation.toString();
+      if (!byConversation.has(convId)) byConversation.set(convId, []);
+      byConversation.get(convId).push(msg._id.toString());
+    }
+
+    for (const [convId, messageIds] of byConversation.entries()) {
+      emitToRoom(`conversation:${convId}`, 'message:delivered', {
+        conversationId: convId,
+        messageIds,
+        userId: userId.toString()
+      });
+    }
+  } catch (err) {
+    console.error('markPendingMessagesDeliveredForUser error:', err?.message || err);
+  }
+};
 
 const initSocket = (server) => {
   io = socketIo(server, {
@@ -57,32 +125,15 @@ const initSocket = (server) => {
     console.log(`User connected: ${socket.user.name} (${socket.id})`);
     socket.join(`user:${socket.user._id.toString()}`);
 
+    // Mark any messages sent while this user was offline as delivered
+    markPendingMessagesDeliveredForUser(socket.user._id);
+
     // Handle Conversation Join Room with Authorization
     socket.on('conversation:join', async (data, ack) => {
       try {
         const { conversationId } = data || {};
-        if (!conversationId || !mongoose.isValidObjectId(conversationId)) {
-          if (typeof ack === 'function') ack({ success: false, error: 'Invalid conversation ID' });
-          socket.emit('error', { message: 'Invalid conversation ID' });
-          return;
-        }
-
-        const conversation = await Conversation.findById(conversationId).select('participants isActive isDeleted');
-        if (!conversation || conversation.isDeleted || !conversation.isActive) {
-          if (typeof ack === 'function') ack({ success: false, error: 'Conversation not found' });
-          socket.emit('error', { message: 'Conversation not found' });
-          return;
-        }
-
-        const isParticipant = conversation.participants.some(
-          p => p.toString() === socket.user._id.toString()
-        );
-
-        if (!isParticipant) {
-          if (typeof ack === 'function') ack({ success: false, error: 'Unauthorized to join conversation' });
-          socket.emit('error', { message: 'Unauthorized to join conversation' });
-          return;
-        }
+        const conversation = await verifyConversationParticipant(socket, conversationId, ack);
+        if (!conversation) return;
 
         for (const room of socket.rooms) {
           if (room.startsWith('conversation:') && room !== `conversation:${conversationId}`) {
@@ -262,6 +313,88 @@ const initSocket = (server) => {
       }
     });
 
+    // Acknowledge message delivery for recipient
+    socket.on('message:ack_delivered', async (data, ack) => {
+      try {
+        const { conversationId, messageIds } = data || {};
+        const conversation = await verifyConversationParticipant(socket, conversationId, ack);
+        if (!conversation) return;
+
+        const filter = {
+          conversation: conversation._id,
+          sender: { $ne: socket.user._id },
+          deliveredTo: { $ne: socket.user._id }
+        };
+        if (Array.isArray(messageIds) && messageIds.length > 0) {
+          const validIds = messageIds.filter(id => mongoose.isValidObjectId(id));
+          if (validIds.length > 0) {
+            filter._id = { $in: validIds };
+          }
+        }
+
+        const pendingMsgs = await Message.find(filter).select('_id');
+        const updatedIds = pendingMsgs.map(m => m._id.toString());
+
+        if (updatedIds.length > 0) {
+          await Message.updateMany(
+            { _id: { $in: pendingMsgs.map(m => m._id) } },
+            { $addToSet: { deliveredTo: socket.user._id } }
+          );
+
+          emitToRoom(`conversation:${conversationId}`, 'message:delivered', {
+            conversationId: conversationId.toString(),
+            messageIds: updatedIds,
+            userId: socket.user._id.toString()
+          });
+        }
+
+        if (typeof ack === 'function') ack({ success: true, messageIds: updatedIds });
+      } catch (err) {
+        console.error('message:ack_delivered error:', err);
+        if (typeof ack === 'function') ack({ success: false, error: 'Failed to acknowledge delivery' });
+      }
+    });
+
+    // Mark conversation messages as seen/read in real time
+    socket.on('conversation:read', async (data, ack) => {
+      try {
+        const { conversationId } = data || {};
+        const conversation = await verifyConversationParticipant(socket, conversationId, ack);
+        if (!conversation) return;
+
+        const unreadMsgs = await Message.find({
+          conversation: conversation._id,
+          sender: { $ne: socket.user._id },
+          readBy: { $ne: socket.user._id }
+        }).select('_id');
+
+        const unreadIds = unreadMsgs.map(m => m._id.toString());
+
+        await Message.updateMany(
+          { conversation: conversation._id, sender: { $ne: socket.user._id } },
+          { $addToSet: { deliveredTo: socket.user._id, readBy: socket.user._id } }
+        );
+
+        if (conversation.unreadCounts) {
+          conversation.unreadCounts.set(socket.user._id.toString(), 0);
+          await conversation.save();
+        }
+
+        const readAt = new Date();
+        emitToRoom(`conversation:${conversationId}`, 'message:read', {
+          conversationId: conversationId.toString(),
+          readByUserId: socket.user._id.toString(),
+          messageIds: unreadIds,
+          readAt
+        });
+
+        if (typeof ack === 'function') ack({ success: true, messageIds: unreadIds, readAt });
+      } catch (err) {
+        console.error('conversation:read error:', err);
+        if (typeof ack === 'function') ack({ success: false, error: 'Failed to mark conversation read' });
+      }
+    });
+
     socket.on('disconnect', () => {
       console.log(`User disconnected: ${socket.user.name} (${socket.id})`);
     });
@@ -272,6 +405,12 @@ const initSocket = (server) => {
 
 const getIo = () => {
   return io;
+};
+
+const isUserOnline = (userId) => {
+  if (!io || !userId) return false;
+  const room = io.sockets.adapter?.rooms?.get(`user:${userId.toString()}`);
+  return Boolean(room && room.size > 0);
 };
 
 const emitToRoom = (room, event, data) => {
@@ -297,6 +436,7 @@ const clearDriverLocation = (rideId) => {
 module.exports = {
   initSocket,
   getIo,
+  isUserOnline,
   emitToRoom,
   emitToUser,
   getDriverLocation,

@@ -20,6 +20,7 @@ export default {
     android: {
       package: "com.nestcu.app",
       versionCode: 3,
+      softwareKeyboardLayoutMode: "resize",
       permissions: [
         "ACCESS_COARSE_LOCATION",
         "ACCESS_FINE_LOCATION",

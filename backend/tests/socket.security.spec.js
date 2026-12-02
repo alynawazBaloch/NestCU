@@ -269,4 +269,65 @@ test.describe('NestCU Socket Security & Real-Time Authorization Tests', () => {
     const isRejected = (joinResult.error && joinResult.error.includes('Unauthorized')) || (joinResult.success === false);
     expect(isRejected).toBe(true);
   });
+
+  test('9. Real-time WhatsApp receipts: online recipient triggers message:delivered and conversation:read emits message:read', async ({ request }) => {
+    const conversation = await Conversation.create({
+      participants: [userA._id, userB._id]
+    });
+
+    const socketA = await connectSocket(tokenA);
+    const socketB = await connectSocket(tokenB);
+    expect(socketA.connected).toBe(true);
+    expect(socketB.connected).toBe(true);
+
+    // Join conversation room for A (sender)
+    await new Promise((resolve) => {
+      socketA.emit('conversation:join', { conversationId: conversation._id.toString() }, resolve);
+    });
+
+    const deliveredPromise = new Promise((resolve) => {
+      socketA.on('message:delivered', (data) => resolve(data));
+      setTimeout(() => resolve(null), 4000);
+    });
+
+    // User A sends a message while User B has an active socket connection
+    const sendRes = await request.post(`/api/conversations/${conversation._id}/messages`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+      data: { text: 'Live receipt test message' }
+    });
+    expect(sendRes.status()).toBe(201);
+    const sendBody = await sendRes.json();
+    expect(sendBody.message.deliveredTo.map(String)).toContain(userB._id.toString());
+
+    const deliveredEvt = await deliveredPromise;
+    expect(deliveredEvt).not.toBeNull();
+    expect(deliveredEvt.conversationId).toBe(conversation._id.toString());
+    expect(deliveredEvt.userId).toBe(userB._id.toString());
+    expect(deliveredEvt.messageIds).toContain(sendBody.message._id.toString());
+
+    // Now User B marks conversation read over socket -> User A receives message:read
+    const readPromise = new Promise((resolve) => {
+      socketA.on('message:read', (data) => resolve(data));
+      setTimeout(() => resolve(null), 4000);
+    });
+
+    const readAck = await new Promise((resolve) => {
+      socketB.emit('conversation:read', { conversationId: conversation._id.toString() }, resolve);
+      setTimeout(() => resolve({ timeout: true }), 4000);
+    });
+    expect(readAck.success).toBe(true);
+
+    const readEvt = await readPromise;
+    expect(readEvt).not.toBeNull();
+    expect(readEvt.conversationId).toBe(conversation._id.toString());
+    expect(readEvt.readByUserId).toBe(userB._id.toString());
+
+    // Non-member C cannot emit conversation:read or message:ack_delivered
+    const socketUnrelated = await connectSocket(tokenUnrelated);
+    const forbidAck = await new Promise((resolve) => {
+      socketUnrelated.emit('conversation:read', { conversationId: conversation._id.toString() }, resolve);
+      setTimeout(() => resolve({ timeout: true }), 3000);
+    });
+    expect(forbidAck.success).toBe(false);
+  });
 });

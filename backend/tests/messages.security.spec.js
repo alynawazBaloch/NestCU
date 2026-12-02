@@ -157,4 +157,46 @@ test.describe('NestCU Messaging Subsystem Security & Boundary Tests', () => {
     // Verify that the body text does not contain <script> (it is sanitized by xss-clean)
     expect(body.message.text).not.toContain('<script>');
   });
+
+  test('8. Delivery & Read receipts: message starts sent (readBy=[sender], deliveredTo=[]), updates deliveredTo on recipient fetch, and updates readBy on PUT /read', async ({ request }) => {
+    const conv = new Conversation({
+      participants: [userA._id, userB._id]
+    });
+    await conv.save();
+
+    // User A sends while User B is offline -> readBy=[A], deliveredTo=[]
+    const sendRes = await request.post(`/api/conversations/${conv._id}/messages`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+      data: { text: 'Hey, is this still available?' }
+    });
+    expect(sendRes.status()).toBe(201);
+    const sendBody = await sendRes.json();
+    expect(sendBody.message.readBy.map(String)).toEqual([userA._id.toString()]);
+    expect(sendBody.message.deliveredTo).toEqual([]);
+
+    // User B fetches messages -> User B added to deliveredTo (not yet readBy)
+    const getRes = await request.get(`/api/conversations/${conv._id}/messages`, {
+      headers: { Authorization: `Bearer ${tokenB}` }
+    });
+    expect(getRes.status()).toBe(200);
+    const getBody = await getRes.json();
+    expect(getBody.messages[0].deliveredTo.map(String)).toContain(userB._id.toString());
+    expect(getBody.messages[0].readBy.map(String)).not.toContain(userB._id.toString());
+
+    // User B marks conversation read -> User B added to both deliveredTo and readBy
+    const readRes = await request.put(`/api/conversations/${conv._id}/read`, {
+      headers: { Authorization: `Bearer ${tokenB}` }
+    });
+    expect(readRes.status()).toBe(200);
+
+    const updatedMsg = await Message.findById(sendBody.message._id);
+    expect(updatedMsg.deliveredTo.map(String)).toContain(userB._id.toString());
+    expect(updatedMsg.readBy.map(String)).toContain(userB._id.toString());
+
+    // User C cannot mark conversation read (403)
+    const forbidRead = await request.put(`/api/conversations/${conv._id}/read`, {
+      headers: { Authorization: `Bearer ${tokenC}` }
+    });
+    expect(forbidRead.status()).toBe(403);
+  });
 });
