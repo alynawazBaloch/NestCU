@@ -7,6 +7,7 @@ export default {
     icon: "./assets/icon.png",
     scheme: "nestcu",
     userInterfaceStyle: "automatic",
+    jsEngine: "hermes",
     ios: {
       supportsTablet: true,
       bundleIdentifier: "com.nestcu.app",
@@ -71,6 +72,15 @@ export default {
         {
           icon: "./assets/icon.png",
           color: "#2563EB"
+        }
+      ],
+      [
+        "expo-build-properties",
+        {
+          android: {
+            enableProguardInReleaseBuilds: true,
+            enableShrinkResourcesInReleaseBuilds: true
+          }
         }
       ]
     ],

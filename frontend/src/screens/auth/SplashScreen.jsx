@@ -6,8 +6,7 @@ import Animated, {
   withSpring, 
   withTiming, 
   withDelay,
-  withRepeat,
-  withSequence
+  withRepeat
 } from 'react-native-reanimated';
 import { LinearGradient } from 'expo-linear-gradient';
 import Svg, { Path, Circle } from 'react-native-svg';
@@ -16,6 +15,7 @@ import { colors, typography } from '../../theme';
 import { getToken } from '../../utils/secureStore';
 import api from '../../utils/api';
 import { useAuthStore } from '../../store/authStore';
+import { prefetchAppData } from '../../utils/prefetch';
 
 export default function SplashScreen({ navigation }) {
   const { setAuth, clearAuth } = useAuthStore();
@@ -35,33 +35,23 @@ export default function SplashScreen({ navigation }) {
 
   useEffect(() => {
     // Drifting background mesh blobs
-    blob1X.value = withRepeat(withTiming(40, { duration: 3500 }), -1, true);
-    blob1Y.value = withRepeat(withTiming(30, { duration: 4000 }), -1, true);
-    blob2X.value = withRepeat(withTiming(-30, { duration: 3200 }), -1, true);
-    blob2Y.value = withRepeat(withTiming(-40, { duration: 3800 }), -1, true);
+    blob1X.value = withRepeat(withTiming(40, { duration: 2500 }), -1, true);
+    blob1Y.value = withRepeat(withTiming(30, { duration: 2800 }), -1, true);
+    blob2X.value = withRepeat(withTiming(-30, { duration: 2400 }), -1, true);
+    blob2Y.value = withRepeat(withTiming(-40, { duration: 2700 }), -1, true);
 
-    // Run logo spring + continuous breathing scale (declarative sequence)
+    // Snappy ~1.2s startup logo & brand reveal
     logoScale.value = withDelay(
-      200, 
-      withSequence(
-        withSpring(1, { damping: 12, stiffness: 100 }),
-        withRepeat(
-          withSequence(
-            withTiming(1.05, { duration: 1500 }),
-            withTiming(1.0, { duration: 1500 })
-          ),
-          -1,
-          true
-        )
-      )
+      40,
+      withSpring(1, { damping: 14, stiffness: 160 })
     );
-    logoOpacity.value = withDelay(200, withTiming(1, { duration: 400 }));
+    logoOpacity.value = withDelay(40, withTiming(1, { duration: 280 }));
 
-    textOpacity.value = withDelay(500, withTiming(1, { duration: 450 }));
-    textTranslateY.value = withDelay(500, withTiming(0, { duration: 450 }));
+    textOpacity.value = withDelay(220, withTiming(1, { duration: 320 }));
+    textTranslateY.value = withDelay(220, withTiming(0, { duration: 320 }));
 
-    taglineOpacity.value = withDelay(700, withTiming(1, { duration: 450 }));
-    taglineTranslateY.value = withDelay(700, withTiming(0, { duration: 450 }));
+    taglineOpacity.value = withDelay(420, withTiming(1, { duration: 320 }));
+    taglineTranslateY.value = withDelay(420, withTiming(0, { duration: 320 }));
 
     let hasNavigated = false;
     let safetyTimer = null;
@@ -106,7 +96,7 @@ export default function SplashScreen({ navigation }) {
       return false;
     };
 
-    // Run auth checks with realistic timeout so valid refreshes don't false-trigger offline mode
+    // Run auth checks + background data prefetch in parallel while the 1.2s animation plays
     const performAuthCheck = async () => {
       const startTime = Date.now();
       let targetScreen = 'Onboarding';
@@ -117,9 +107,12 @@ export default function SplashScreen({ navigation }) {
         const refreshToken = await getToken('nestcu_refresh_token');
 
         if (accessToken || refreshToken) {
+          // Kick off home/conversations/profile prefetch immediately in parallel with token verify
+          prefetchAppData().catch(() => {});
+
           try {
             const response = await api.get('/auth/verify-token', {
-              timeout: 12000,
+              timeout: 4500,
               headers: {
                 'X-Skip-Auth-Redirect': 'true',
                 'X-Skip-Cold-Start-Retry': 'true',
@@ -128,7 +121,6 @@ export default function SplashScreen({ navigation }) {
             const latestAccessToken = (await getToken('nestcu_access_token')) || accessToken;
             const { user } = response.data;
             await setAuth(user, latestAccessToken, null);
-            useAuthStore.getState().fetchMe().catch(() => {});
             targetScreen = 'MainTab';
           } catch (error) {
             const status = error.response?.status;
@@ -140,7 +132,7 @@ export default function SplashScreen({ navigation }) {
                     '/auth/refresh-token',
                     { token: refreshToken },
                     {
-                      timeout: 15000,
+                      timeout: 6000,
                       headers: {
                         'X-Skip-Auth-Redirect': 'true',
                         'X-Skip-Cold-Start-Retry': 'true',
@@ -152,7 +144,7 @@ export default function SplashScreen({ navigation }) {
                   if (!verifiedUser) {
                     try {
                       const userRes = await api.get('/auth/verify-token', {
-                        timeout: 10000,
+                        timeout: 4500,
                         headers: {
                           Authorization: `Bearer ${newAccess}`,
                           'X-Skip-Auth-Redirect': 'true',
@@ -167,7 +159,7 @@ export default function SplashScreen({ navigation }) {
                   }
                   if (verifiedUser) {
                     await setAuth(verifiedUser, newAccess, newRefresh);
-                    useAuthStore.getState().fetchMe().catch(() => {});
+                    prefetchAppData().catch(() => {});
                     targetScreen = 'MainTab';
                   } else {
                     await clearAuth();
@@ -179,8 +171,6 @@ export default function SplashScreen({ navigation }) {
                     await clearAuth();
                     targetScreen = await getFallbackRoute();
                   } else {
-                    // Network error / timeout / 5xx during Render wake-up: preserve session
-                    console.log('Offline or waking up during refresh check: keeping session and navigating to MainTab');
                     const restored = await restoreCachedSession(null, refreshToken);
                     targetScreen = restored ? 'MainTab' : await getFallbackRoute();
                   }
@@ -193,8 +183,7 @@ export default function SplashScreen({ navigation }) {
               await clearAuth();
               targetScreen = await getFallbackRoute();
             } else {
-              // Network error, timeout, or 500/502/503/504 Render cold-start: keep cached session!
-              console.log('Server waking up or offline during verify: preserving session and proceeding to MainTab');
+              // Network error, timeout, or Render cold-start: proceed smoothly with cached session while prefetch finishes
               const restored = await restoreCachedSession(accessToken, refreshToken);
               targetScreen = restored ? 'MainTab' : await getFallbackRoute();
             }
@@ -209,9 +198,9 @@ export default function SplashScreen({ navigation }) {
         targetScreen = restored ? 'MainTab' : await getFallbackRoute();
       }
 
-      // Enforce 1600ms minimum display time for splash animations
+      // Snappy ~1.2s branded splash duration
       const elapsedTime = Date.now() - startTime;
-      const remainingTime = Math.max(1600 - elapsedTime, 0);
+      const remainingTime = Math.max(1200 - elapsedTime, 0);
 
       setTimeout(() => {
         navigateTo(targetScreen);
@@ -220,7 +209,7 @@ export default function SplashScreen({ navigation }) {
 
     performAuthCheck();
 
-    // Safety net: if startup check exceeds 9s (e.g. Render sleeping), preserve cached session to MainTab instead of logging out!
+    // Safety net: never stall splash longer than 4.5s if backend is cold-starting
     safetyTimer = setTimeout(async () => {
       try {
         const [accessToken, refreshToken] = await Promise.all([
@@ -235,7 +224,7 @@ export default function SplashScreen({ navigation }) {
       } catch (e) {
         navigateTo('Onboarding');
       }
-    }, 9000);
+    }, 4500);
 
     return () => {
       if (safetyTimer) clearTimeout(safetyTimer);

@@ -24,6 +24,7 @@ import { uploadAvatarAsset } from '../../utils/avatarUpload';
 import { pickImagesFromLibrarySafely, takePhotoWithCameraSafely } from '../../utils/mediaPickerHelper';
 import { useAuthStore } from '../../store/authStore';
 import { useTabBarScroll } from '../../context/TabBarScrollContext';
+import { getCached, setCached } from '../../utils/queryCache';
 
 const MODULE_BADGE_THEMES = {
   ride: { badgeBg: '#EFF6FF', badgeText: '#2563EB', icon: 'navigation' },
@@ -52,24 +53,35 @@ export default function MyProfileScreen({ navigation }) {
   const theme = getTheme(isDark);
   const activeColors = theme.colors;
 
-  const [loading, setLoading] = useState(true);
+  const cachedMe = getCached('profile:me');
+  const initialProfile = cachedMe?.user || authUser || null;
+
+  const [loading, setLoading] = useState(!initialProfile);
+  const [loadingDetails, setLoadingDetails] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [avatarError, setAvatarError] = useState(false);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
 
-  const [profile, setProfile] = useState(null);
-  const [stats, setStats] = useState(null);
-  const [postsCount, setPostsCount] = useState(0);
-  const [activity, setActivity] = useState([]);
-  const [listings, setListings] = useState([]);
-  const [reviews, setReviews] = useState([]);
-  const [savedItems, setSavedItems] = useState([]);
-  const [reviewCount, setReviewCount] = useState(0);
+  const [profile, setProfile] = useState(initialProfile);
+  const [stats, setStats] = useState(cachedMe?.stats || null);
+  const [postsCount, setPostsCount] = useState(cachedMe?.postsCount || 0);
+  const [activity, setActivity] = useState(() => getCached('profile:activity') || []);
+  const [listings, setListings] = useState(() => getCached('profile:listings') || []);
+  const [reviews, setReviews] = useState(() => getCached('profile:reviews') || []);
+  const [savedItems, setSavedItems] = useState(() => getCached('profile:saved') || []);
+  const [reviewCount, setReviewCount] = useState(cachedMe?.reviewCount || 0);
 
   const [dismissCompleteness, setDismissCompleteness] = useState(false);
   const [activeTab, setActiveTab] = useState('activity');
 
   const isFetchingRef = React.useRef(false);
+
+  useEffect(() => {
+    if (authUser) {
+      setProfile((prev) => ({ ...(prev || {}), ...authUser }));
+      setLoading(false);
+    }
+  }, [authUser]);
 
   useEffect(() => {
     setAvatarError(false);
@@ -79,45 +91,86 @@ export default function MyProfileScreen({ navigation }) {
     if (isFetchingRef.current) return;
     isFetchingRef.current = true;
     const currentAuthUser = useAuthStore.getState().user;
+    if (currentAuthUser) {
+      setProfile((prev) => prev || currentAuthUser);
+      setLoading(false);
+    }
+    setLoadingDetails(true);
     try {
-      const meData = await fetchMe();
-      const profileRes = meData?.user ? { data: meData } : await api.get('/users/me');
-      const userData = profileRes.data?.user;
-      if (userData) {
-        setProfile((prev) => {
-          const incomingAvatar =
-            typeof userData.avatarUrl === 'string' ? userData.avatarUrl.trim() : '';
-          return {
-            ...(prev || {}),
-            ...userData,
-            avatarUrl:
-              incomingAvatar || prev?.avatarUrl || currentAuthUser?.avatarUrl || '',
-          };
-        });
-        if (!meData?.user) {
-          syncUserSnapshot(userData);
-        }
-      }
-      const nextStats = profileRes.data?.stats || null;
-      setStats(nextStats);
-      setReviewCount(profileRes.data?.reviewCount || 0);
+      const targetId = currentAuthUser?._id || currentAuthUser?.id;
 
-      const [activityRes, listingsRes] = await Promise.all([
-        api.get('/profile/activity').catch(() => ({ data: { activity: [] } })),
-        api.get('/profile/listings').catch(() => ({ data: { listings: [] } }))
+      // Fire all profile endpoints in parallel (no waterfall delays)
+      const [meRes, activityRes, listingsRes, savedRes, reviewsRes] = await Promise.allSettled([
+        fetchMe().then((me) => (me?.user ? { data: me } : api.get('/users/me'))),
+        api.get('/profile/activity?limit=20'),
+        api.get('/profile/listings'),
+        api.get('/profile/saved'),
+        targetId ? api.get(`/profile/${targetId}`) : Promise.resolve({ data: { reviews: [] } }),
       ]);
 
-      const activityList = activityRes.data.activity || [];
-      const listingsList = listingsRes.data.listings || [];
-      setActivity(activityList);
-      setListings(listingsList);
+      let nextStats = null;
+      let userData = null;
+
+      if (meRes.status === 'fulfilled' && meRes.value?.data) {
+        const profilePayload = meRes.value.data;
+        userData = profilePayload.user;
+        nextStats = profilePayload.stats || null;
+        if (userData) {
+          setProfile((prev) => {
+            const incomingAvatar =
+              typeof userData.avatarUrl === 'string' ? userData.avatarUrl.trim() : '';
+            return {
+              ...(prev || {}),
+              ...userData,
+              avatarUrl:
+                incomingAvatar || prev?.avatarUrl || currentAuthUser?.avatarUrl || '',
+            };
+          });
+          syncUserSnapshot(userData);
+        }
+        setStats(nextStats);
+        setReviewCount(profilePayload.reviewCount || 0);
+        setCached('profile:me', profilePayload);
+      }
+
+      const activityList =
+        activityRes.status === 'fulfilled' ? activityRes.value?.data?.activity || [] : null;
+      if (activityList !== null) {
+        setActivity(activityList);
+        setCached('profile:activity', activityList);
+      }
+
+      const listingsList =
+        listingsRes.status === 'fulfilled' ? listingsRes.value?.data?.listings || [] : null;
+      if (listingsList !== null) {
+        setListings(listingsList);
+        setCached('profile:listings', listingsList);
+      }
+
+      if (savedRes.status === 'fulfilled' && savedRes.value?.data) {
+        const s = savedRes.value.data;
+        const allSaved = [
+          ...(s.resources || []),
+          ...(s.questions || []),
+          ...(s.fyp || []),
+          ...(s.books || []),
+          ...(s.tech || []),
+          ...(s.hostels || []),
+        ];
+        setSavedItems(allSaved);
+        setCached('profile:saved', allSaved);
+      }
+
+      if (reviewsRes.status === 'fulfilled' && reviewsRes.value?.data) {
+        const revList = reviewsRes.value.data.reviews || [];
+        setReviews(revList);
+        setCached('profile:reviews', revList);
+      }
 
       const rawApiPosts =
         nextStats?.posts ??
         nextStats?.postsCount ??
         nextStats?.totalPosts ??
-        profileRes.data?.postsCount ??
-        profileRes.data?.totalPosts ??
         userData?.postsCount ??
         ((nextStats?.books || 0) +
           (nextStats?.tech || 0) +
@@ -125,27 +178,12 @@ export default function MyProfileScreen({ navigation }) {
           (nextStats?.ridesCreated || nextStats?.rides || 0) +
           (nextStats?.academic || 0));
       const apiPostsNum = Number(rawApiPosts) || 0;
-      setPostsCount(apiPostsNum > 0 ? apiPostsNum : Math.max(listingsList.length, activityList.length));
-
-      try {
-        const savedRes = await api.get('/profile/saved');
-        const allSaved = [
-          ...(savedRes.data.resources || []),
-          ...(savedRes.data.questions || []),
-          ...(savedRes.data.fyp || []),
-          ...(savedRes.data.books || []),
-          ...(savedRes.data.tech || []),
-          ...(savedRes.data.hostels || [])
-        ];
-        setSavedItems(allSaved);
-      } catch (savedErr) {
-        console.warn('Error fetching saved items:', savedErr?.message || savedErr);
-      }
-
-      const targetId = userData?._id || currentAuthUser?._id || currentAuthUser?.id;
-      if (targetId) {
-        const reviewsRes = await api.get(`/profile/${targetId}`).catch(() => ({ data: { reviews: [] } }));
-        setReviews(reviewsRes.data.reviews || []);
+      if (apiPostsNum > 0 || listingsList || activityList) {
+        setPostsCount(
+          apiPostsNum > 0
+            ? apiPostsNum
+            : Math.max((listingsList || []).length, (activityList || []).length)
+        );
       }
     } catch (err) {
       if (err?.response?.status !== 401) {
@@ -157,6 +195,7 @@ export default function MyProfileScreen({ navigation }) {
     } finally {
       isFetchingRef.current = false;
       setLoading(false);
+      setLoadingDetails(false);
       setRefreshing(false);
     }
   }, [fetchMe, syncUserSnapshot]);
@@ -537,7 +576,7 @@ export default function MyProfileScreen({ navigation }) {
     );
   };
 
-  if (loading) {
+  if (loading && !profile && !authUser) {
     return (
       <SafeAreaView style={[styles.container, { backgroundColor: pageBg }]} edges={['top']}>
         <View style={{ padding: 20 }}>
@@ -713,8 +752,8 @@ export default function MyProfileScreen({ navigation }) {
         {/* Profile Completeness Card */}
         {renderCompletenessCard()}
 
-        {/* Stats Card */}
-        {(stats || listings.length > 0 || activity.length > 0 || postsCount > 0) && (
+        {/* Stats Card - always render immediately from cached/authStore values */}
+        {(stats || profile || authUser || listings.length > 0 || activity.length > 0 || postsCount > 0) && (
           <View style={[styles.statsCard, { backgroundColor: cardBg, borderColor: cardBorder }]}>
             <View style={styles.statBox}>
               <View style={[styles.statIconCircle, { backgroundColor: '#DBEAFE' }]}>
@@ -779,10 +818,22 @@ export default function MyProfileScreen({ navigation }) {
 
         {/* Active Tab View */}
         <View style={styles.tabContentContainer}>
-          {activeTab === 'activity' && renderActivityTimeline()}
-          {activeTab === 'listings' && renderListingsGrid()}
-          {activeTab === 'reviews' && renderReviewsTab()}
-          {activeTab === 'saved' && renderSavedBookmarks()}
+          {loadingDetails &&
+            ((activeTab === 'activity' && activity.length === 0) ||
+              (activeTab === 'listings' && listings.length === 0) ||
+              (activeTab === 'reviews' && reviews.length === 0) ||
+              (activeTab === 'saved' && savedItems.length === 0)) ? (
+            <View style={{ paddingVertical: 28, alignItems: 'center' }}>
+              <ActivityIndicator size="small" color={activeColors.primary} />
+            </View>
+          ) : (
+            <>
+              {activeTab === 'activity' && renderActivityTimeline()}
+              {activeTab === 'listings' && renderListingsGrid()}
+              {activeTab === 'reviews' && renderReviewsTab()}
+              {activeTab === 'saved' && renderSavedBookmarks()}
+            </>
+          )}
         </View>
       </ScrollView>
     </SafeAreaView>

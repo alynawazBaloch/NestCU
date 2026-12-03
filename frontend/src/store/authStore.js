@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getToken, saveToken, deleteToken } from '../utils/secureStore';
+import { setCached } from '../utils/queryCache';
 
 const mergeUserPreservingAvatar = (prevUser, nextUser, { allowClearAvatar = false } = {}) => {
   if (!nextUser && !prevUser) return null;
@@ -168,13 +169,15 @@ export const useAuthStore = create((set, get) => ({
           res.data?.stats?.postsCount ??
           res.data?.stats?.totalPosts ??
           0;
-        return {
+        const resultPayload = {
           user: merged,
           postsCount: resolvedPosts,
           totalPosts: resolvedPosts,
           stats: res.data?.stats || null,
           reviewCount: res.data?.reviewCount || 0,
         };
+        setCached('profile:me', resultPayload);
+        return resultPayload;
       }
       return res.data || null;
     } catch (err) {

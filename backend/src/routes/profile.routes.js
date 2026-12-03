@@ -113,20 +113,20 @@ const computeUserProfileStats = async (userId) => {
   };
 };
 
-// GET /api/profile/me and GET /api/users/me - get current user profile details & live stats
-router.get('/me', protect, async (req, res, next) => {
+// GET /api/profile, GET /api/profile/me, and GET /api/users/me - get current user profile details & live stats
+const handleGetMyProfile = async (req, res, next) => {
   try {
     const userId = req.user._id;
-    const user = await User.findById(userId).select('-passwordHash');
+    const [user, stats, receivedReviews] = await Promise.all([
+      User.findById(userId).select('-passwordHash').lean(),
+      computeUserProfileStats(userId),
+      Review.find({ target: userId, isActive: true }).select('rating').lean()
+    ]);
 
     if (!user) {
       return res.status(404).json({ error: 'User not found.' });
     }
 
-    const stats = await computeUserProfileStats(userId);
-
-    // Calculate true average community rating
-    const receivedReviews = await Review.find({ target: userId, isActive: true });
     const reviewCount = receivedReviews.length;
     const avgRating = reviewCount > 0 
       ? receivedReviews.reduce((sum, r) => sum + (r.rating || 0), 0) / reviewCount 
@@ -134,7 +134,7 @@ router.get('/me', protect, async (req, res, next) => {
     const roundedRating = Math.round(avgRating * 10) / 10;
     if (user.communityRating !== roundedRating) {
       user.communityRating = roundedRating;
-      await user.save();
+      await User.findByIdAndUpdate(userId, { $set: { communityRating: roundedRating } });
     }
 
     res.status(200).json({
@@ -147,7 +147,10 @@ router.get('/me', protect, async (req, res, next) => {
   } catch (err) {
     next(err);
   }
-});
+};
+
+router.get('/', protect, handleGetMyProfile);
+router.get('/me', protect, handleGetMyProfile);
 
 // PUT /api/profile/me - update profile details with strict validation and rejection of unauthorized fields
 router.put('/me', protect, async (req, res, next) => {
@@ -401,93 +404,62 @@ router.get('/history', protect, async (req, res, next) => {
   }
 });
 
-// GET /api/profile/activity - get user's own activity timeline
+// GET /api/profile/activity - get user's own activity timeline (parallel .lean() queries)
 router.get('/activity', protect, async (req, res, next) => {
   try {
     const userId = req.user._id;
-    const activity = [];
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 20);
 
-    const rides = await Ride.find({ driver: userId, isDeleted: false }).limit(5);
-    rides.forEach(r => {
-      const destStr = typeof r.to === 'object' ? r.to?.address : (r.to || 'Destination');
-      activity.push({
-        module: 'rides',
-        text: `Offered a ride to ${destStr}`,
-        date: r.createdAt
-      });
-    });
+    const [rides, books, tech, hostels, fyp, coding] = await Promise.all([
+      Ride.find({ driver: userId, isDeleted: false }).select('to createdAt').sort({ createdAt: -1 }).limit(10).lean(),
+      Book.find({ seller: userId, isDeleted: false }).select('title createdAt').sort({ createdAt: -1 }).limit(10).lean(),
+      TechItem.find({ seller: userId, isDeleted: { $ne: true } }).select('title name createdAt').sort({ createdAt: -1 }).limit(10).lean(),
+      Hostel.find({ owner: userId, isDeleted: { $ne: true } }).select('name createdAt').sort({ createdAt: -1 }).limit(10).lean(),
+      FYPPost.find({ author: userId, isDeleted: false }).select('title createdAt').sort({ createdAt: -1 }).limit(10).lean(),
+      CodingQuestion.find({ author: userId, isDeleted: false }).select('title createdAt').sort({ createdAt: -1 }).limit(10).lean()
+    ]);
 
-    const books = await Book.find({ seller: userId, isDeleted: false }).limit(5);
-    books.forEach(b => {
-      activity.push({
-        module: 'books',
-        text: `Listed book "${b.title}" for sale`,
-        date: b.createdAt
-      });
-    });
-
-    const tech = await TechItem.find({ seller: userId, isDeleted: { $ne: true } }).limit(5);
-    tech.forEach(t => {
-      activity.push({
-        module: 'tech',
-        text: `Listed tech item "${t.title || t.name || 'Tech Item'}"`,
-        date: t.createdAt
-      });
-    });
-
-    const hostels = await Hostel.find({ owner: userId, isDeleted: { $ne: true } }).limit(5);
-    hostels.forEach(h => {
-      activity.push({
-        module: 'hostels',
-        text: `Listed hostel "${h.name}"`,
-        date: h.createdAt
-      });
-    });
-
-    const fyp = await FYPPost.find({ author: userId, isDeleted: false }).limit(5);
-    fyp.forEach(f => {
-      activity.push({
-        module: 'fyp',
-        text: `Posted FYP Idea: "${f.title}"`,
-        date: f.createdAt
-      });
-    });
-
-    const coding = await CodingQuestion.find({ author: userId, isDeleted: false }).limit(5);
-    coding.forEach(c => {
-      activity.push({
-        module: 'coding',
-        text: `Asked coding question: "${c.title}"`,
-        date: c.createdAt
-      });
-    });
+    const activity = [
+      ...rides.map(r => {
+        const destStr = typeof r.to === 'object' ? r.to?.address : (r.to || 'Destination');
+        return { module: 'rides', text: `Offered a ride to ${destStr}`, date: r.createdAt };
+      }),
+      ...books.map(b => ({ module: 'books', text: `Listed book "${b.title}" for sale`, date: b.createdAt })),
+      ...tech.map(t => ({ module: 'tech', text: `Listed tech item "${t.title || t.name || 'Tech Item'}"`, date: t.createdAt })),
+      ...hostels.map(h => ({ module: 'hostels', text: `Listed hostel "${h.name}"`, date: h.createdAt })),
+      ...fyp.map(f => ({ module: 'fyp', text: `Posted FYP Idea: "${f.title}"`, date: f.createdAt })),
+      ...coding.map(c => ({ module: 'coding', text: `Asked coding question: "${c.title}"`, date: c.createdAt }))
+    ];
 
     activity.sort((a, b) => new Date(b.date) - new Date(a.date));
-    res.status(200).json({ activity: activity.slice(0, 15) });
+    res.status(200).json({ activity: activity.slice(0, limit) });
   } catch (err) {
     next(err);
   }
 });
 
-// GET /api/profile/listings - get user's active listings
+// GET /api/profile/listings - get user's active listings (parallel .lean() queries)
 router.get('/listings', protect, async (req, res, next) => {
   try {
     const userId = req.user._id;
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 30);
 
-    const rides = await Ride.find({ driver: userId, isDeleted: false }).sort({ createdAt: -1 });
-    const hostels = await Hostel.find({ owner: userId, isDeleted: false }).sort({ createdAt: -1 });
-    const books = await Book.find({ seller: userId, isDeleted: false }).sort({ createdAt: -1 });
-    const tech = await TechItem.find({ seller: userId, isDeleted: false }).sort({ createdAt: -1 });
+    const [rides, hostels, books, tech] = await Promise.all([
+      Ride.find({ driver: userId, isDeleted: false }).sort({ createdAt: -1 }).limit(limit).lean(),
+      Hostel.find({ owner: userId, isDeleted: false }).sort({ createdAt: -1 }).limit(limit).lean(),
+      Book.find({ seller: userId, isDeleted: false }).sort({ createdAt: -1 }).limit(limit).lean(),
+      TechItem.find({ seller: userId, isDeleted: false }).sort({ createdAt: -1 }).limit(limit).lean()
+    ]);
 
     const listings = [
-      ...rides.map(r => ({ ...r.toObject(), itemType: 'ride' })),
-      ...hostels.map(h => ({ ...h.toObject(), itemType: 'hostel' })),
-      ...books.map(b => ({ ...b.toObject(), itemType: 'book' })),
-      ...tech.map(t => ({ ...t.toObject(), itemType: 'tech' }))
+      ...rides.map(r => ({ ...r, itemType: 'ride' })),
+      ...hostels.map(h => ({ ...h, itemType: 'hostel' })),
+      ...books.map(b => ({ ...b, itemType: 'book' })),
+      ...tech.map(t => ({ ...t, itemType: 'tech' }))
     ];
 
     listings.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-    res.status(200).json({ listings });
+    res.status(200).json({ listings: listings.slice(0, limit) });
   } catch (err) {
     next(err);
   }
@@ -869,7 +841,10 @@ router.get('/:id', protect, async (req, res, next) => {
       return res.status(400).json({ error: 'Invalid or missing user ID.' });
     }
 
-    const targetUser = await User.findById(targetUserId);
+    const [targetUser, currentUser] = await Promise.all([
+      User.findById(targetUserId).lean(),
+      User.findById(req.user._id).select('blockedUsers').lean()
+    ]);
 
     // If target is suspended, banned, inactive, or soft-deleted, return 404 Account unavailable
     if (!targetUser || targetUser.isDeleted || !targetUser.isActive || targetUser.status === 'banned' || targetUser.status === 'suspended') {
@@ -877,39 +852,35 @@ router.get('/:id', protect, async (req, res, next) => {
     }
 
     // Check mutual blocking
-    const currentUser = await User.findById(req.user._id).select('blockedUsers');
     const isTargetBlockedByMe = currentUser?.blockedUsers?.some(b => b.toString() === targetUserId.toString());
     const amIBlockedByTarget = targetUser?.blockedUsers?.some(b => b.toString() === req.user._id.toString());
     if (isTargetBlockedByMe || amIBlockedByTarget) {
       return res.status(404).json({ error: 'Account unavailable.' });
     }
 
-    // Compute live stats precisely across all modules
-    const stats = await computeUserProfileStats(targetUserId);
-
-    // Fetch public listings
-    const booksListings = await Book.find({ seller: targetUserId, isDeleted: false, status: 'available' }).limit(3);
-    const techListings = await TechItem.find({ seller: targetUserId, isDeleted: false, status: 'available' }).limit(3);
-
-    // Calculate true average community rating
-    const allReviews = await Review.find({ target: targetUserId, isActive: true });
-    const reviewCount = allReviews.length;
-    const avgRating = reviewCount > 0 
-      ? allReviews.reduce((sum, r) => sum + (r.rating || 0), 0) / reviewCount 
-      : 0;
-    const roundedRating = Math.round(avgRating * 10) / 10;
-
-    // Paginate reviews (?before=&limit=10)
     const revLimit = Math.min(Math.max(parseInt(req.query.limit, 10) || 10, 1), 50);
     const revFilter = { target: targetUserId, isActive: true };
     if (req.query.before && mongoose.isValidObjectId(req.query.before)) {
       revFilter._id = { $lt: req.query.before };
     }
 
-    const revItems = await Review.find(revFilter)
-      .populate('author', 'name avatarUrl')
-      .sort({ _id: -1 })
-      .limit(revLimit + 1);
+    const [stats, booksListings, techListings, allReviews, revItems] = await Promise.all([
+      computeUserProfileStats(targetUserId),
+      Book.find({ seller: targetUserId, isDeleted: false, status: 'available' }).limit(3).lean(),
+      TechItem.find({ seller: targetUserId, isDeleted: false, status: 'available' }).limit(3).lean(),
+      Review.find({ target: targetUserId, isActive: true }).select('rating').lean(),
+      Review.find(revFilter)
+        .populate('author', 'name avatarUrl')
+        .sort({ _id: -1 })
+        .limit(revLimit + 1)
+        .lean()
+    ]);
+
+    const reviewCount = allReviews.length;
+    const avgRating = reviewCount > 0 
+      ? allReviews.reduce((sum, r) => sum + (r.rating || 0), 0) / reviewCount 
+      : 0;
+    const roundedRating = Math.round(avgRating * 10) / 10;
 
     const hasMoreReviews = revItems.length > revLimit;
     const reviews = hasMoreReviews ? revItems.slice(0, revLimit) : revItems;
@@ -934,8 +905,8 @@ router.get('/:id', protect, async (req, res, next) => {
       user: responseUser,
       stats,
       listings: [
-        ...booksListings.map(b => ({ ...b.toObject(), itemType: 'book' })),
-        ...techListings.map(t => ({ ...t.toObject(), itemType: 'tech' }))
+        ...booksListings.map(b => ({ ...b, itemType: 'book' })),
+        ...techListings.map(t => ({ ...t, itemType: 'tech' }))
       ],
       reviews,
       hasMoreReviews,
