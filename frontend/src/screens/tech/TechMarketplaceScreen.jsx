@@ -13,13 +13,11 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
-import Animated, { FadeInDown, FadeInRight } from 'react-native-reanimated';
+import Animated, { FadeInDown } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';
 import { colors, typography, spacing, radii, shadows } from '../../theme';
 import api from '../../utils/api';
 import { fetchWithCache } from '../../utils/queryCache';
-import GlassCard from '../../components/glass/GlassCard';
-import FilterChip from '../../components/animated/FilterChip';
 import SkeletonShimmer from '../../components/animated/SkeletonShimmer';
 import BottomSheet from '../../components/animated/BottomSheet';
 import AnimatedButton from '../../components/animated/AnimatedButton';

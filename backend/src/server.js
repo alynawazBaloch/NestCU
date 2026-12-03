@@ -26,7 +26,6 @@ const compression = require('compression');
 const mongoSanitize = require('express-mongo-sanitize');
 const xss = require('xss-clean');
 const authRoutes = require('./routes/auth.routes');
-const { protect } = require('./middleware/auth.middleware');
 const User = require('./models/User');
 require('./services/cloudinary.service');
 

@@ -2,7 +2,6 @@ const crypto = require('crypto');
 const Ride = require('../models/Ride');
 const RideRequest = require('../models/RideRequest');
 const Review = require('../models/Review');
-const Notification = require('../models/Notification');
 const Report = require('../models/Report');
 const User = require('../models/User');
 const { emitToRoom, getDriverLocation, clearDriverLocation } = require('../services/socket.service');

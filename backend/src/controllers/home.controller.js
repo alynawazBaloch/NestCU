@@ -1,5 +1,4 @@
 const mongoose = require('mongoose');
-const User = require('../models/User');
 const Book = require('../models/Book');
 const TechItem = require('../models/TechItem');
 const Ride = require('../models/Ride');

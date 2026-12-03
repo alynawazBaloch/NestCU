@@ -15,7 +15,7 @@ import { useFocusEffect, useIsFocused } from '@react-navigation/native';
 import { Feather } from '@expo/vector-icons';
 import { Image as ExpoImage } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
-import { colors, spacing, typography, radii, getTheme } from '../../theme';
+import { colors, radii, getTheme } from '../../theme';
 import { CountUpNumber, SkeletonShimmer } from '../../components/animated';
 import FilterChip from '../../components/animated/FilterChip';
 import AnimatedButton from '../../components/animated/AnimatedButton';

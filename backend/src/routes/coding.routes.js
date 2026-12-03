@@ -6,7 +6,7 @@ const CodingQuestion = require('../models/CodingQuestion');
 const CodingAnswer = require('../models/CodingAnswer');
 const Notification = require('../models/Notification');
 const User = require('../models/User');
-const { sendPushNotification, createAppNotification } = require('../services/push.service');
+const { createAppNotification } = require('../services/push.service');
 
 // GET /api/coding/saved - get wishlisted coding questions for current user (must be before /:id)
 router.get('/saved', protect, async (req, res, next) => {

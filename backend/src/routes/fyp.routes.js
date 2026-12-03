@@ -6,7 +6,7 @@ const FYPPost = require('../models/FYPPost');
 const FYPComment = require('../models/FYPComment');
 const Notification = require('../models/Notification');
 const User = require('../models/User');
-const { sendPushNotification, createAppNotification } = require('../services/push.service');
+const { createAppNotification } = require('../services/push.service');
 
 // GET /api/fyp/saved - get wishlisted FYP posts for current user (must be before /:id)
 router.get('/saved', protect, async (req, res, next) => {

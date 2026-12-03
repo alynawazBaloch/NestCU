@@ -1,4 +1,4 @@
-import React, { useEffect, forwardRef, useImperativeHandle, useState } from 'react';
+import React, { forwardRef, useImperativeHandle, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import Animated, { 
   useSharedValue, 

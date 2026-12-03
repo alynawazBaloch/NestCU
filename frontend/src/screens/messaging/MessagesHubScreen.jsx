@@ -14,7 +14,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useIsFocused } from '@react-navigation/native';
 import { Feather } from '@expo/vector-icons';
 import { Image as ExpoImage } from 'expo-image';
-import { colors, spacing, typography, radii, shadows } from '../../theme';
+import { colors, spacing, typography, radii } from '../../theme';
 import api, { resolveMediaUrl } from '../../utils/api';
 import { fetchWithCache } from '../../utils/queryCache';
 import { useAuthStore } from '../../store/authStore';

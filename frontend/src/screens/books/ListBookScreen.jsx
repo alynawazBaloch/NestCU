@@ -10,8 +10,7 @@ import {
   Switch,
   ActivityIndicator,
   Modal,
-  TextInput,
-  Image
+  TextInput
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Animated, { FadeInDown, FadeOutUp } from 'react-native-reanimated';

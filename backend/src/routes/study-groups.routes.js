@@ -3,7 +3,6 @@ const router = express.Router();
 const { protect } = require('../middleware/auth.middleware');
 const StudyGroup = require('../models/StudyGroup');
 const StudyGroupMessage = require('../models/StudyGroupMessage');
-const Notification = require('../models/Notification');
 const { emitToRoom } = require('../services/socket.service');
 const { sendPushNotification, createAppNotification } = require('../services/push.service');
 

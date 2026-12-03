@@ -15,19 +15,14 @@ import {
 } from 'react-native';
 import Animated, { 
   useSharedValue, 
-  useAnimatedStyle, 
-  interpolate, 
-  FadeInDown,
   FadeInRight
 } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';
-import { LinearGradient } from 'expo-linear-gradient';
-import { colors, typography, spacing, radii, shadows } from '../../theme';
+import { colors, spacing } from '../../theme';
 import { useAuthStore } from '../../store/authStore';
 import { useTabBarScroll } from '../../context/TabBarScrollContext';
 import api, { resolveMediaUrl } from '../../utils/api';
 import { fetchWithCache } from '../../utils/queryCache';
-import { triggerHaptic } from '../../utils/haptics';
 import SkeletonShimmer from '../../components/animated/SkeletonShimmer';
 import GlassCard from '../../components/glass/GlassCard';
 import FilterChip from '../../components/animated/FilterChip';

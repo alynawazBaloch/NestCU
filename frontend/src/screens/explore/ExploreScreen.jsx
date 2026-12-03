@@ -1,11 +1,10 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   StyleSheet,
   View,
   Text,
   FlatList,
   TouchableOpacity,
-  Pressable,
   RefreshControl,
   ActivityIndicator,
   StatusBar,
@@ -15,7 +14,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Image as ExpoImage } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Feather } from '@expo/vector-icons';
-import { colors, typography, spacing, radii, shadows } from '../../theme';
+import { colors, typography, radii, shadows } from '../../theme';
 import api from '../../utils/api';
 import { fetchWithCache } from '../../utils/queryCache';
 import { useTabBarScroll } from '../../context/TabBarScrollContext';

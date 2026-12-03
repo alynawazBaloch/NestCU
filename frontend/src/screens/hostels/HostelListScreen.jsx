@@ -22,7 +22,7 @@ import {
 } from '../../utils/locationHelper';
 import Animated, { FadeInRight, FadeInUp, FadeOutDown } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';
-import { colors, typography, spacing, radii, shadows } from '../../theme';
+import { colors, typography, spacing, radii } from '../../theme';
 import api from '../../utils/api';
 import { fetchWithCache } from '../../utils/queryCache';
 import GlassCard from '../../components/glass/GlassCard';

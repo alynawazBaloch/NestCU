@@ -8,8 +8,7 @@ import {
   Platform,
   TouchableOpacity,
   Switch,
-  Modal,
-  Alert
+  Modal
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Animated, { FadeInDown, FadeOutUp } from 'react-native-reanimated';

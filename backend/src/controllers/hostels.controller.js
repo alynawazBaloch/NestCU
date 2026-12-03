@@ -1,11 +1,10 @@
-const mongoose = require('mongoose');
 const Hostel = require('../models/Hostel');
 const HostelReview = require('../models/HostelReview');
 const User = require('../models/User');
 const Conversation = require('../models/Conversation');
 const Message = require('../models/Message');
 const { emitToRoom } = require('../services/socket.service');
-const { sendPushNotification, createAppNotification } = require('../services/push.service');
+const { createAppNotification } = require('../services/push.service');
 const { uploadImageBuffer } = require('../services/cloudinary.service');
 
 // CUI Wah Campus Reference Coordinates

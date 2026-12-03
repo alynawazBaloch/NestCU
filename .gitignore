@@ -14,10 +14,15 @@ backend/.env*.test
 
 # Expo & Build Artifacts
 .expo/
+**/.expo/
 frontend/.expo/
 dist/
+frontend/dist/
 web-build/
 expo-env.d.ts
+coverage/
+backend/coverage/
+frontend/coverage/
 
 # Test outputs & reports
 test-results/

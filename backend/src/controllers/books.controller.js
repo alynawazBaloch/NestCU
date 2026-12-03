@@ -4,7 +4,7 @@ const SavedSearch = require('../models/SavedSearch');
 const Conversation = require('../models/Conversation');
 const Message = require('../models/Message');
 const Notification = require('../models/Notification');
-const { sendPushNotification, createAppNotification } = require('../services/push.service');
+const { createAppNotification } = require('../services/push.service');
 const { uploadImageBuffer } = require('../services/cloudinary.service');
 
 function validateISBN(isbn) {

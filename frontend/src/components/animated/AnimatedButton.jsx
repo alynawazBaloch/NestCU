@@ -3,7 +3,7 @@ import { Pressable, StyleSheet, Text, ActivityIndicator, View } from 'react-nati
 import Animated, { useSharedValue, useAnimatedStyle, withSpring } from 'react-native-reanimated';
 import { BlurView } from 'expo-blur';
 import { Feather } from '@expo/vector-icons';
-import { colors, typography, radii, spacing, shadows } from '../../theme';
+import { colors, typography, radii, spacing } from '../../theme';
 import { useAuthStore } from '../../store/authStore';
 import { triggerHaptic } from '../../utils/haptics';
 

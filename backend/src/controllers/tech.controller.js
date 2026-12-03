@@ -4,7 +4,7 @@ const Notification = require('../models/Notification');
 const Offer = require('../models/Offer');
 const Conversation = require('../models/Conversation');
 const Message = require('../models/Message');
-const { sendPushNotification, createAppNotification } = require('../services/push.service');
+const { createAppNotification } = require('../services/push.service');
 const { uploadImageBuffer } = require('../services/cloudinary.service');
 
 // GET /api/tech - List all tech items with multi-criteria and spec filtering
