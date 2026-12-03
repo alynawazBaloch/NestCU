@@ -1,4 +1,4 @@
-import React, { useEffect, useContext, useRef } from 'react';
+import React, { useEffect, useContext } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
 import Animated, {
   useSharedValue,
@@ -12,7 +12,7 @@ import { useAuthStore } from '../../store/authStore';
 import { SocketContext } from '../../context/SocketContext';
 import api from '../../utils/api';
 import { triggerHaptic } from '../../utils/haptics';
-import { colors, radii } from '../../theme';
+import { colors } from '../../theme';
 
 export default function NotificationBell({ color = colors.text, size = 22, style }) {
   const navigation = useNavigation();

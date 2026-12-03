@@ -1,6 +1,6 @@
 import React from 'react';
 import { View, Text, StyleSheet } from 'react-native';
-import { colors, typography, spacing, radii } from '../../theme';
+import { colors, typography, spacing } from '../../theme';
 
 export default function SeatSegmentedIndicator({ total = 4, available = 2, size = 'medium' }) {
   const totalSeats = Math.max(1, total || 1);

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   StyleSheet,
   View,
@@ -9,22 +9,18 @@ import {
   AppState,
   StatusBar,
   ScrollView,
-  Platform,
   Linking,
   Share,
   Pressable
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, {
-  FadeInDown,
-  FadeInUp,
   FadeInRight,
   FadeIn,
   FadeOut,
   useSharedValue,
   useAnimatedStyle,
   withTiming,
-  withSpring,
   Easing,
 } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';

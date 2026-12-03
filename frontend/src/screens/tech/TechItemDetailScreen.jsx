@@ -12,7 +12,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Image as ExpoImage } from 'expo-image';
 import { Feather } from '@expo/vector-icons';
-import { colors, typography, spacing, radii, shadows } from '../../theme';
+import { colors, typography, spacing, radii } from '../../theme';
 import api from '../../utils/api';
 import { useAuthStore } from '../../store/authStore';
 import GlassCard from '../../components/glass/GlassCard';

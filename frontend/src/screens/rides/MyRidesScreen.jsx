@@ -11,7 +11,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Animated, { FadeInRight } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';
-import { colors, typography, spacing, radii, shadows } from '../../theme';
+import { colors, typography, spacing, radii } from '../../theme';
 import api from '../../utils/api';
 import SkeletonShimmer from '../../components/animated/SkeletonShimmer';
 import Toast from '../../components/animated/Toast';

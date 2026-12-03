@@ -6,9 +6,7 @@ import Animated, {
   useAnimatedStyle, 
   withTiming, 
   withRepeat, 
-  withSequence,
-  withDelay,
-  Easing 
+  withSequence
 } from 'react-native-reanimated';
 import Svg, { Rect, Circle, Path, G } from 'react-native-svg';
 import AsyncStorage from '@react-native-async-storage/async-storage';

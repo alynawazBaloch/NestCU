@@ -14,7 +14,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import { Image as ExpoImage } from 'expo-image';
-import { colors, spacing, typography, radii, shadows, getTheme } from '../../theme';
+import { colors, typography, radii, shadows, getTheme } from '../../theme';
 import api, { resolveMediaUrl } from '../../utils/api';
 import { uploadAvatarAsset } from '../../utils/avatarUpload';
 import { useAuthStore } from '../../store/authStore';

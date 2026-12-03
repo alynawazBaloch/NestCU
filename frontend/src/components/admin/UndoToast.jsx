@@ -1,7 +1,7 @@
 import React from 'react';
 import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
 import { Feather } from '@expo/vector-icons';
-import { colors, radii, spacing, typography, shadows } from '../../theme';
+import { radii, spacing, typography, shadows } from '../../theme';
 
 export default function UndoToast({ visible, message, onUndo, onDismiss }) {
   if (!visible) return null;

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
@@ -13,7 +13,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import { Image as ExpoImage } from 'expo-image';
 import api from '../../utils/api';
-import { colors, spacing, typography, radii, shadows, getTheme } from '../../theme';
+import { colors, typography, radii, shadows, getTheme } from '../../theme';
 import { useAuthStore } from '../../store/authStore';
 import { triggerHaptic } from '../../utils/haptics';
 

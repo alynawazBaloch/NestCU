@@ -24,7 +24,7 @@ import {
   isValidCoordPair,
   resolveSafeCoords,
 } from '../../utils/locationHelper';
-import { colors, typography, spacing, radii, shadows } from '../../theme';
+import { colors, typography, spacing, radii } from '../../theme';
 import AnimatedInput from '../../components/animated/AnimatedInput';
 import AnimatedButton from '../../components/animated/AnimatedButton';
 import SuccessLottie from '../../components/animated/SuccessLottie';

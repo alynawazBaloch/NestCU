@@ -8,12 +8,10 @@ import {
   Alert,
   TextInput,
   ActivityIndicator,
-  Image,
   Dimensions
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
-import { colors, typography, spacing, radii, shadows } from '../../theme';
+import { radii } from '../../theme';
 import api from '../../utils/api';
 import SkeletonShimmer from '../../components/animated/SkeletonShimmer';
 import AnimatedButton from '../../components/animated/AnimatedButton';

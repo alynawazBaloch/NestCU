@@ -12,7 +12,6 @@ import {
 } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
-import { colors, spacing, radii, typography } from '../../theme';
 import api from '../../utils/api';
 import GlassCard from '../glass/GlassCard';
 

@@ -1,7 +1,7 @@
 import React from 'react';
 import { Pressable, StyleSheet } from 'react-native';
 import Animated, { useAnimatedStyle, withTiming, withSpring, useSharedValue } from 'react-native-reanimated';
-import { colors, radii, spacing, typography } from '../../theme';
+import { radii, spacing } from '../../theme';
 import { useAuthStore } from '../../store/authStore';
 import { triggerHaptic } from '../../utils/haptics';
 

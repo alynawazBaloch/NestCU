@@ -4,7 +4,7 @@ import { Image as ExpoImage } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Feather } from '@expo/vector-icons';
 import Animated, { useSharedValue, useAnimatedStyle, withSpring } from 'react-native-reanimated';
-import { colors, radii, spacing, typography, shadows } from '../../theme';
+import { colors, radii } from '../../theme';
 import { triggerHaptic } from '../../utils/haptics';
 
 export default function ShowcaseCard({

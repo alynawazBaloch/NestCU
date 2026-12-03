@@ -1,7 +1,6 @@
 import React from 'react';
 import { View, Text, StyleSheet } from 'react-native';
 import { Feather } from '@expo/vector-icons';
-import { LinearGradient } from 'expo-linear-gradient';
 import { colors, typography, spacing, radii } from '../../theme';
 
 export default function RoutePreviewBadge({ from, to, style }) {

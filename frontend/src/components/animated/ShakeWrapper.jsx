@@ -1,9 +1,7 @@
 import React, { forwardRef, useImperativeHandle } from 'react';
 import Animated, { 
   useSharedValue, 
-  useAnimatedStyle, 
-  withSequence, 
-  withTiming 
+  useAnimatedStyle
 } from 'react-native-reanimated';
 
 const ShakeWrapper = forwardRef(({ children, style }, ref) => {

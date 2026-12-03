@@ -1,6 +1,6 @@
 import React from 'react';
 import { View, Text, StyleSheet } from 'react-native';
-import { colors, radii, typography } from '../../theme';
+import { radii } from '../../theme';
 
 export default function AdminStatusBadge({ status, size = 'medium' }) {
   const norm = (status || '').toLowerCase();
