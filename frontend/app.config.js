@@ -2,7 +2,7 @@ export default {
   expo: {
     name: "NestCU",
     slug: "nestcu",
-    version: "1.0.4",
+    version: "1.0.5",
     orientation: "portrait",
     icon: "./assets/icon.png",
     scheme: "nestcu",
@@ -20,7 +20,7 @@ export default {
     },
     android: {
       package: "com.nestcu.app",
-      versionCode: 5,
+      versionCode: 6,
       googleServicesFile: "./google-services.json",
       softwareKeyboardLayoutMode: "resize",
       permissions: [
