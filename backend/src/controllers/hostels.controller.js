@@ -66,7 +66,8 @@ exports.getHostels = async (req, res, next) => {
 
     const hostels = await Hostel.find(filter)
       .populate('owner', 'name email avatarUrl phone communityRating')
-      .sort({ createdAt: -1 });
+      .sort({ createdAt: -1 })
+      .lean();
 
     res.status(200).json({ hostels });
   } catch (error) {
@@ -74,11 +75,57 @@ exports.getHostels = async (req, res, next) => {
   }
 };
 
+const safeJsonParse = (val, fallback = null) => {
+  if (typeof val !== 'string') return val ?? fallback;
+  const trimmed = val.trim();
+  if (!trimmed) return fallback;
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    return fallback;
+  }
+};
+
+const parseAmenitiesField = (raw) => {
+  if (Array.isArray(raw)) return raw.map(a => String(a).trim()).filter(Boolean);
+  if (typeof raw !== 'string') return [];
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  if (trimmed.startsWith('[')) {
+    const parsed = safeJsonParse(trimmed, []);
+    if (Array.isArray(parsed)) {
+      return parsed.map(a => String(a).trim()).filter(Boolean);
+    }
+  }
+  return trimmed.split(',').map(a => a.trim()).filter(Boolean);
+};
+
+const parsePhotosField = (photos, existingPhotos) => {
+  const collect = (input) => {
+    if (!input) return [];
+    if (Array.isArray(input)) return input;
+    if (typeof input === 'string') {
+      const trimmed = input.trim();
+      if (!trimmed) return [];
+      if (trimmed.startsWith('[')) {
+        const parsed = safeJsonParse(trimmed, []);
+        return Array.isArray(parsed) ? parsed : [];
+      }
+      return [trimmed];
+    }
+    return [];
+  };
+  return [...collect(existingPhotos), ...collect(photos)]
+    .map(u => (typeof u === 'string' ? u.trim() : ''))
+    .filter(u => /^https?:\/\//i.test(u));
+};
+
 // POST /api/hostels - create a new listing
 exports.createHostel = async (req, res, next) => {
   try {
     const { 
       name, 
+      title,
       address, 
       distanceFromCUI, 
       pricePerMonth, 
@@ -88,11 +135,13 @@ exports.createHostel = async (req, res, next) => {
       contactNumber, 
       coordinates, 
       photos,
+      existingPhotos,
       isCameraUploaded
     } = req.body;
 
-    if (!name || !address || pricePerMonth === undefined || !genderPolicy || !description) {
-      return res.status(400).json({ error: 'Missing required fields' });
+    const resolvedName = (name || title || '').trim();
+    if (!resolvedName || !address || !String(address).trim() || pricePerMonth === undefined || pricePerMonth === '' || !genderPolicy || !description || !String(description).trim()) {
+      return res.status(400).json({ error: 'Missing required fields: name, address, pricePerMonth, genderPolicy, and description are required.' });
     }
 
     const parsedPrice = parseFloat(pricePerMonth);
@@ -100,18 +149,23 @@ exports.createHostel = async (req, res, next) => {
       return res.status(400).json({ error: 'Price must be a positive number' });
     }
 
-    let parsedCoords = typeof coordinates === 'string' ? JSON.parse(coordinates) : coordinates;
-    let computedDistance = distanceFromCUI !== undefined ? parseFloat(distanceFromCUI) : null;
-
-    if (parsedCoords && parsedCoords.lat && parsedCoords.lng && (computedDistance === null || isNaN(computedDistance))) {
-      computedDistance = calculateDistanceFromCUI(parsedCoords.lat, parsedCoords.lng);
+    const normGenderPolicy = String(genderPolicy).trim().toLowerCase();
+    if (!['male', 'female', 'mixed'].includes(normGenderPolicy)) {
+      return res.status(400).json({ error: 'Gender policy must be male, female, or mixed' });
     }
 
-    if (computedDistance === null || isNaN(computedDistance)) {
+    const parsedCoords = safeJsonParse(coordinates, null);
+    let computedDistance = distanceFromCUI !== undefined && distanceFromCUI !== '' ? parseFloat(distanceFromCUI) : null;
+
+    if (parsedCoords && parsedCoords.lat && parsedCoords.lng && (computedDistance === null || isNaN(computedDistance))) {
+      computedDistance = calculateDistanceFromCUI(Number(parsedCoords.lat), Number(parsedCoords.lng));
+    }
+
+    if (computedDistance === null || isNaN(computedDistance) || computedDistance < 0) {
       computedDistance = 1.0; // fallback default if distance & coords missing
     }
 
-    let photoList = Array.isArray(photos) ? photos : (photos ? [photos] : []);
+    const photoList = parsePhotosField(photos, existingPhotos);
 
     const filesToUpload = req.files && req.files.length > 0 ? req.files : (req.file ? [req.file] : []);
     if (filesToUpload.length > 0) {
@@ -128,17 +182,19 @@ exports.createHostel = async (req, res, next) => {
 
     const hostel = new Hostel({
       owner: req.user._id,
-      name: name.trim(),
-      address: address.trim(),
+      name: resolvedName,
+      address: String(address).trim(),
       distanceFromCUI: computedDistance,
       pricePerMonth: parsedPrice,
-      genderPolicy: genderPolicy.toLowerCase(),
-      amenities: Array.isArray(amenities) ? amenities : (amenities ? amenities.split(',').map(a => a.trim()) : []),
+      genderPolicy: normGenderPolicy,
+      amenities: parseAmenitiesField(amenities),
       photos: photoList,
-      description: description.trim(),
-      contactNumber: contactNumber ? contactNumber.trim() : '',
-      coordinates: parsedCoords || { lat: 33.7830, lng: 72.3526 },
-      isCameraUploaded: Boolean(isCameraUploaded),
+      description: String(description).trim(),
+      contactNumber: contactNumber ? String(contactNumber).trim() : '',
+      coordinates: parsedCoords && parsedCoords.lat && parsedCoords.lng
+        ? { lat: Number(parsedCoords.lat), lng: Number(parsedCoords.lng) }
+        : { lat: 33.7830, lng: 72.3526 },
+      isCameraUploaded: isCameraUploaded === true || isCameraUploaded === 'true',
       status: 'approved',
       isActive: true,
       isDeleted: false
@@ -149,7 +205,7 @@ exports.createHostel = async (req, res, next) => {
     // Increment user's hostel listing count
     await User.findByIdAndUpdate(req.user._id, { $inc: { 'listingsCount.hostels': 1 } });
 
-    res.status(201).json({ message: 'Hostel listing published successfully', hostel });
+    res.status(201).json({ message: 'Hostel listing published successfully!', hostel });
   } catch (error) {
     next(error);
   }
@@ -159,7 +215,8 @@ exports.createHostel = async (req, res, next) => {
 exports.getHostelById = async (req, res, next) => {
   try {
     const hostel = await Hostel.findById(req.params.id)
-      .populate('owner', 'name email avatarUrl phone communityRating');
+      .populate('owner', 'name email avatarUrl phone communityRating')
+      .lean();
       
     if (!hostel) {
       return res.status(404).json({ error: 'Hostel not found.' });
@@ -167,10 +224,11 @@ exports.getHostelById = async (req, res, next) => {
 
     const reviews = await HostelReview.find({ hostel: hostel._id })
       .populate('reviewer', 'name email avatarUrl department yearOfStudy')
-      .sort({ createdAt: -1 });
+      .sort({ createdAt: -1 })
+      .lean();
 
     // Check if current user saved this hostel
-    const currentUser = await User.findById(req.user._id).select('savedHostels');
+    const currentUser = await User.findById(req.user._id).select('savedHostels').lean();
     const isSaved = currentUser?.savedHostels?.some(id => id.toString() === hostel._id.toString()) || false;
 
     // Price Trend & Comparison: Compute average price for approved hostels with same gender policy
@@ -178,7 +236,7 @@ exports.getHostelById = async (req, res, next) => {
       status: 'approved',
       genderPolicy: hostel.genderPolicy,
       _id: { $ne: hostel._id }
-    }).select('pricePerMonth');
+    }).select('pricePerMonth').lean();
 
     let priceComparison = null;
     if (policyHostels.length > 0) {
@@ -235,6 +293,7 @@ exports.updateHostel = async (req, res, next) => {
 
     const { 
       name, 
+      title,
       address, 
       pricePerMonth, 
       genderPolicy, 
@@ -244,43 +303,56 @@ exports.updateHostel = async (req, res, next) => {
       description, 
       contactNumber, 
       photos,
+      existingPhotos,
       isCameraUploaded 
     } = req.body;
 
-    if (pricePerMonth !== undefined && pricePerMonth < 0) {
+    if (pricePerMonth !== undefined && pricePerMonth !== '' && parseFloat(pricePerMonth) < 0) {
       return res.status(400).json({ error: 'Price cannot be negative' });
     }
 
-    // Core fields check: if these change or if listing was rejected, revert to pending
-    const coreFieldsChanged = (
-      (name !== undefined && name.trim() !== hostel.name) ||
-      (address !== undefined && address.trim() !== hostel.address) ||
-      (pricePerMonth !== undefined && parseFloat(pricePerMonth) !== hostel.pricePerMonth) ||
-      (genderPolicy !== undefined && genderPolicy.toLowerCase() !== hostel.genderPolicy) ||
-      (amenities !== undefined) ||
-      (coordinates !== undefined) ||
-      (distanceFromCUI !== undefined)
-    );
+    const resolvedUpdateName = name || title;
+    if (resolvedUpdateName) hostel.name = String(resolvedUpdateName).trim();
+    if (address) hostel.address = String(address).trim();
+    if (pricePerMonth !== undefined && pricePerMonth !== '') hostel.pricePerMonth = parseFloat(pricePerMonth);
+    if (genderPolicy) hostel.genderPolicy = String(genderPolicy).trim().toLowerCase();
+    if (amenities !== undefined) hostel.amenities = parseAmenitiesField(amenities);
+    if (description !== undefined) hostel.description = String(description).trim();
+    if (contactNumber !== undefined) hostel.contactNumber = String(contactNumber).trim();
 
-    if (name) hostel.name = name.trim();
-    if (address) hostel.address = address.trim();
-    if (pricePerMonth !== undefined) hostel.pricePerMonth = parseFloat(pricePerMonth);
-    if (genderPolicy) hostel.genderPolicy = genderPolicy.toLowerCase();
-    if (amenities) hostel.amenities = Array.isArray(amenities) ? amenities : amenities.split(',').map(a => a.trim());
-    if (description !== undefined) hostel.description = description.trim();
-    if (contactNumber !== undefined) hostel.contactNumber = contactNumber.trim();
-    if (photos) hostel.photos = Array.isArray(photos) ? photos : [photos];
-    if (isCameraUploaded !== undefined) hostel.isCameraUploaded = Boolean(isCameraUploaded);
+    const filesToUpload = req.files && req.files.length > 0 ? req.files : (req.file ? [req.file] : []);
+    if (photos !== undefined || existingPhotos !== undefined || filesToUpload.length > 0) {
+      const updatedPhotos = parsePhotosField(photos, existingPhotos);
+      if (filesToUpload.length > 0) {
+        try {
+          const uploadedUrls = await Promise.all(
+            filesToUpload.map(f => uploadImageBuffer(f.buffer, { folder: 'nestcu/hostels' }))
+          );
+          updatedPhotos.push(...uploadedUrls);
+        } catch (uploadErr) {
+          console.error('Hostel update photos upload error:', uploadErr);
+          return res.status(502).json({ error: 'Photo upload failed, please try again' });
+        }
+      }
+      hostel.photos = updatedPhotos;
+    }
+
+    if (isCameraUploaded !== undefined) {
+      hostel.isCameraUploaded = isCameraUploaded === true || isCameraUploaded === 'true';
+    }
 
     if (coordinates) {
-      const parsedCoords = typeof coordinates === 'string' ? JSON.parse(coordinates) : coordinates;
-      hostel.coordinates = parsedCoords;
-      if (distanceFromCUI === undefined) {
-        hostel.distanceFromCUI = calculateDistanceFromCUI(parsedCoords.lat, parsedCoords.lng) || hostel.distanceFromCUI;
+      const parsedCoords = safeJsonParse(coordinates, null);
+      if (parsedCoords && parsedCoords.lat && parsedCoords.lng) {
+        hostel.coordinates = { lat: Number(parsedCoords.lat), lng: Number(parsedCoords.lng) };
+        if (distanceFromCUI === undefined || distanceFromCUI === '') {
+          hostel.distanceFromCUI = calculateDistanceFromCUI(Number(parsedCoords.lat), Number(parsedCoords.lng)) || hostel.distanceFromCUI;
+        }
       }
     }
-    if (distanceFromCUI !== undefined) {
-      hostel.distanceFromCUI = parseFloat(distanceFromCUI);
+    if (distanceFromCUI !== undefined && distanceFromCUI !== '') {
+      const parsedDist = parseFloat(distanceFromCUI);
+      if (!isNaN(parsedDist)) hostel.distanceFromCUI = parsedDist;
     }
 
     // Publish updated listings immediately without holding them in pending moderation
@@ -582,7 +654,8 @@ exports.updateRoommateProfile = async (req, res, next) => {
 exports.getMyHostels = async (req, res, next) => {
   try {
     const hostels = await Hostel.find({ owner: req.user._id, isDeleted: false })
-      .sort({ createdAt: -1 });
+      .sort({ createdAt: -1 })
+      .lean();
     res.status(200).json({ hostels });
   } catch (error) {
     next(error);

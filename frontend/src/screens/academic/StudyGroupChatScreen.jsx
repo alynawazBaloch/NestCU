@@ -18,6 +18,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import { colors, spacing, typography, radii, shadows } from '../../theme';
 import api from '../../utils/api';
+import { pickImageFromGallery, uploadSingleImage, isLocalImageAsset } from '../../utils/imagePicker';
 import { useAuthStore } from '../../store/authStore';
 import { useSocket } from '../../context/SocketContext';
 
@@ -108,8 +109,9 @@ export default function StudyGroupChatScreen({ route, navigation }) {
     if (!inputText.trim() && !attachedImage) return;
     setSending(true);
 
-    const messageText = inputText.trim() || 'Sent an image attachment';
-    const attachmentUrl = attachedImage || undefined;
+    const selectedAsset = attachedImage;
+    const messageText = inputText.trim() || 'Sent an image';
+    const previewUri = typeof selectedAsset === 'string' ? selectedAsset : selectedAsset?.uri || null;
 
     // Optimistic message
     const tempId = `temp-${Date.now()}`;
@@ -122,7 +124,7 @@ export default function StudyGroupChatScreen({ route, navigation }) {
         avatarUrl: currentUser.avatarUrl
       },
       text: messageText,
-      attachment: attachmentUrl || null,
+      attachment: previewUri,
       createdAt: new Date().toISOString()
     };
 
@@ -132,13 +134,17 @@ export default function StudyGroupChatScreen({ route, navigation }) {
     setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 100);
 
     try {
+      let attachmentUrl = previewUri || undefined;
+      if (selectedAsset && isLocalImageAsset(selectedAsset)) {
+        attachmentUrl = await uploadSingleImage(selectedAsset, 'study-groups');
+      }
       await api.post(`/study-groups/${id}/messages`, {
         text: messageText,
         attachment: attachmentUrl
       });
     } catch (err) {
       console.error('Failed to send group message:', err);
-      Alert.alert('Error', 'Message failed to send.');
+      Alert.alert('Error', err.response?.data?.error || 'Message failed to send.');
       // Remove optimistic message on error
       setMessages(prev => prev.filter(m => m._id !== tempId));
     } finally {
@@ -146,9 +152,11 @@ export default function StudyGroupChatScreen({ route, navigation }) {
     }
   };
 
-  const handleAttachImageMock = () => {
-    // Mock attaching a photo
-    setAttachedImage('https://picsum.photos/400/300');
+  const handleAttachImage = async () => {
+    const assets = await pickImageFromGallery({ allowsMultiple: false });
+    if (assets && assets[0]) {
+      setAttachedImage(assets[0]);
+    }
   };
 
   const handleLeaveGroup = () => {
@@ -260,7 +268,10 @@ export default function StudyGroupChatScreen({ route, navigation }) {
         {/* Image Attachment Preview */}
         {attachedImage && (
           <View style={styles.attachmentPreview}>
-            <Image source={{ uri: attachedImage }} style={styles.previewThumb} />
+            <Image
+              source={{ uri: typeof attachedImage === 'string' ? attachedImage : attachedImage.uri }}
+              style={styles.previewThumb}
+            />
             <TouchableOpacity onPress={handleRemoveFile} style={styles.removePreviewBtn}>
               <Feather name="x" size={16} color="#fff" />
             </TouchableOpacity>
@@ -269,7 +280,7 @@ export default function StudyGroupChatScreen({ route, navigation }) {
 
         {/* Input Bar */}
         <View style={styles.inputBar}>
-          <TouchableOpacity onPress={handleAttachImageMock} style={styles.attachBtn}>
+          <TouchableOpacity onPress={handleAttachImage} style={styles.attachBtn}>
             <Feather name="image" size={20} color={colors.textSecondary} />
           </TouchableOpacity>
           

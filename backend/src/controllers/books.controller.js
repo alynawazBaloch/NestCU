@@ -70,7 +70,8 @@ exports.getBooks = async (req, res, next) => {
 
     const books = await Book.find(filter)
       .populate('seller', 'name email avatarUrl phone communityRating createdAt')
-      .sort({ createdAt: -1 });
+      .sort({ createdAt: -1 })
+      .lean();
 
     res.status(200).json({ books });
   } catch (error) {
@@ -110,8 +111,15 @@ exports.createBook = async (req, res, next) => {
       return res.status(400).json({ error: 'Price cannot be negative' });
     }
 
-    let photo = coverPhoto;
-    const filesToUpload = req.files && req.files.length > 0 ? req.files : (req.file ? [req.file] : []);
+    let photo = typeof coverPhoto === 'string' && coverPhoto.trim() ? coverPhoto.trim() : undefined;
+    const filesToUpload = Array.isArray(req.files)
+      ? req.files
+      : [
+          ...(req.files?.photos || []),
+          ...(req.files?.cover || []),
+          ...(req.files?.coverPhoto || []),
+          ...(req.file ? [req.file] : []),
+        ];
     if (filesToUpload.length > 0) {
       try {
         const uploadedUrls = await Promise.all(
@@ -121,6 +129,20 @@ exports.createBook = async (req, res, next) => {
       } catch (uploadErr) {
         console.error('Book photo upload error:', uploadErr);
         return res.status(502).json({ error: 'Photo upload failed, please try again' });
+      }
+    }
+
+    let parsedBundleItems = [];
+    if (isBundleListing && bundleItems) {
+      if (Array.isArray(bundleItems)) {
+        parsedBundleItems = bundleItems;
+      } else if (typeof bundleItems === 'string') {
+        try {
+          const parsed = JSON.parse(bundleItems);
+          if (Array.isArray(parsed)) parsedBundleItems = parsed;
+        } catch {
+          parsedBundleItems = [];
+        }
       }
     }
 
@@ -134,10 +156,10 @@ exports.createBook = async (req, res, next) => {
       courseCode: normalizedCourse,
       semester,
       condition,
-      price: isExchange ? null : (price !== undefined && price !== null ? Number(price) : null),
+      price: isExchange ? null : (price !== undefined && price !== null && price !== '' ? Number(price) : null),
       exchangeOnly: isExchange,
       isBundle: isBundleListing,
-      bundleItems: isBundleListing && Array.isArray(bundleItems) ? bundleItems : [],
+      bundleItems: parsedBundleItems,
       coverPhoto: photo,
       description,
       status: 'available',

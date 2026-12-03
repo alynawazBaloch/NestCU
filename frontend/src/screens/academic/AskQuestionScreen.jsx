@@ -16,6 +16,7 @@ import { Feather } from '@expo/vector-icons';
 import LottieView from 'lottie-react-native';
 import { colors, spacing, typography, radii, shadows } from '../../theme';
 import api from '../../utils/api';
+import { pickImageFromGallery, uploadSingleImage } from '../../utils/imagePicker';
 import Toast from '../../components/animated/Toast';
 
 const LANGUAGES = ['Python', 'C++', 'Java', 'C', 'Flutter', 'JavaScript', 'SQL', 'Other'];
@@ -61,14 +62,22 @@ export default function AskQuestionScreen({ navigation }) {
     }
   };
 
-  const handleAddScreenshotMock = () => {
-    if (screenshots.length >= 3) {
+  const handleAddScreenshot = async () => {
+    const remaining = Math.max(0, 3 - screenshots.length);
+    if (remaining === 0) {
       Alert.alert('Limit Reached', 'You can upload up to 3 screenshots.');
       return;
     }
-    // Add a high-quality mockup image URL
-    const mockUrl = `https://picsum.photos/800/600?random=${screenshots.length + 1}`;
-    setScreenshots([...screenshots, mockUrl]);
+    const assets = await pickImageFromGallery({ allowsMultiple: true, maxCount: remaining });
+    if (!assets || assets.length === 0) return;
+    try {
+      const uploadedUrls = await Promise.all(
+        assets.map((asset) => uploadSingleImage(asset, 'coding'))
+      );
+      setScreenshots((prev) => [...prev, ...uploadedUrls.filter(Boolean)].slice(0, 3));
+    } catch (err) {
+      Alert.alert('Upload Failed', err?.response?.data?.error || err?.message || 'Failed to upload screenshot.');
+    }
   };
 
   const handleRemoveScreenshot = (index) => {
@@ -282,9 +291,9 @@ export default function AskQuestionScreen({ navigation }) {
                 ))}
                 
                 {screenshots.length < 3 && (
-                  <TouchableOpacity style={styles.attachBtn} onPress={handleAddScreenshotMock}>
+                  <TouchableOpacity style={styles.attachBtn} onPress={handleAddScreenshot}>
                     <Feather name="image" size={18} color={colors.primary} />
-                    <Text style={styles.attachBtnText}>Attach Screenshot Mock</Text>
+                    <Text style={styles.attachBtnText}>Attach Screenshot</Text>
                   </TouchableOpacity>
                 )}
               </View>

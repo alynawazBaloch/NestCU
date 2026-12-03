@@ -205,7 +205,7 @@ test.describe('NestCU Hostels Security & Validation Tests', () => {
     expect(body.error).toBe('File too large');
   });
 
-  test('9. Newly created hostel starts as pending and becomes visible to User B only after approval', async ({ request }) => {
+  test('9. Newly created hostel is approved and immediately visible to User B via GET /api/hostels', async ({ request }) => {
     const postRes = await request.post('/api/hostels', {
       headers: { Authorization: `Bearer ${tokenA}` },
       data: {
@@ -221,28 +221,17 @@ test.describe('NestCU Hostels Security & Validation Tests', () => {
     expect(postRes.status()).toBe(201);
     const postBody = await postRes.json();
     const hostelId = postBody.hostel._id;
-    expect(postBody.hostel.status).toBe('pending');
+    expect(postBody.hostel.status).toBe('approved');
 
-    // User B calls general GET /api/hostels while it is pending - should NOT see it
-    const getResB1 = await request.get('/api/hostels', {
+    // User B calls general GET /api/hostels - should see the newly published hostel immediately
+    const getResB = await request.get('/api/hostels', {
       headers: { Authorization: `Bearer ${tokenB}` }
     });
-    expect(getResB1.status()).toBe(200);
-    const bodyB1 = await getResB1.json();
-    expect(bodyB1.hostels.some(h => h._id.toString() === hostelId.toString())).toBe(false);
+    expect(getResB.status()).toBe(200);
+    const bodyB = await getResB.json();
+    expect(bodyB.hostels.some(h => h._id.toString() === hostelId.toString())).toBe(true);
 
-    // Admin approves the hostel
-    await Hostel.findByIdAndUpdate(hostelId, { status: 'approved' });
-
-    // Now User B calls GET /api/hostels - should see it
-    const getResB2 = await request.get('/api/hostels', {
-      headers: { Authorization: `Bearer ${tokenB}` }
-    });
-    expect(getResB2.status()).toBe(200);
-    const bodyB2 = await getResB2.json();
-    expect(bodyB2.hostels.some(h => h._id.toString() === hostelId.toString())).toBe(true);
-
-    // User A also sees their approved hostel
+    // User A also sees their published hostel
     const getResA = await request.get('/api/hostels', {
       headers: { Authorization: `Bearer ${tokenA}` }
     });

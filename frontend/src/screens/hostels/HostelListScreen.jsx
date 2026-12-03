@@ -24,6 +24,7 @@ import Animated, { FadeInRight, FadeInUp, FadeOutDown } from 'react-native-reani
 import { Feather } from '@expo/vector-icons';
 import { colors, typography, spacing, radii, shadows } from '../../theme';
 import api from '../../utils/api';
+import { fetchWithCache } from '../../utils/queryCache';
 import GlassCard from '../../components/glass/GlassCard';
 import FilterChip from '../../components/animated/FilterChip';
 import SkeletonShimmer from '../../components/animated/SkeletonShimmer';
@@ -108,20 +109,33 @@ export default function HostelListScreen({ navigation }) {
   ];
 
   const fetchHostels = useCallback(async () => {
-    setLoading(true);
-    try {
-      const amenitiesQuery = selectedAmenities.join(',');
-      let url = `/hostels?genderPolicy=${selectedGender}&amenities=${amenitiesQuery}`;
-      if (searchQuery.trim()) url += `&search=${encodeURIComponent(searchQuery.trim())}`;
-      if (priceMax) url += `&priceMax=${priceMax}`;
+    const amenitiesQuery = selectedAmenities.join(',');
+    let url = `/hostels?genderPolicy=${selectedGender}&amenities=${amenitiesQuery}`;
+    if (searchQuery.trim()) url += `&search=${encodeURIComponent(searchQuery.trim())}`;
+    if (priceMax) url += `&priceMax=${priceMax}`;
 
-      const response = await api.get(url);
-      const data = response.data;
-      const list = Array.isArray(data) ? data : (Array.isArray(data?.hostels) ? data.hostels : []);
-      setHostels(list);
+    let hadCache = false;
+    try {
+      await fetchWithCache(
+        `hostels:${url}`,
+        async () => {
+          const response = await api.get(url);
+          const data = response.data;
+          return Array.isArray(data) ? data : (Array.isArray(data?.hostels) ? data.hostels : []);
+        },
+        {
+          onData: (list, { fromCache }) => {
+            if (fromCache) hadCache = true;
+            setHostels(Array.isArray(list) ? list : []);
+            setLoading(false);
+          },
+        }
+      );
     } catch (e) {
       console.error(e);
-      toastRef.current?.show('Failed to fetch hostels', 'error');
+      if (!hadCache) {
+        toastRef.current?.show('Failed to fetch hostels', 'error');
+      }
     } finally {
       setLoading(false);
     }

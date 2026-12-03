@@ -345,7 +345,8 @@ router.get('/:id/messages', protect, async (req, res, next) => {
     const messages = await StudyGroupMessage.find(query)
       .populate('sender', 'name email avatarUrl department yearOfStudy')
       .sort({ createdAt: -1 })
-      .limit(limit + 1);
+      .limit(limit + 1)
+      .lean();
 
     const hasMore = messages.length > limit;
     const resultMessages = hasMore ? messages.slice(0, limit) : messages;

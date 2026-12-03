@@ -21,6 +21,7 @@ import { Feather, Ionicons } from '@expo/vector-icons';
 import { Image as ExpoImage } from 'expo-image';
 import { colors, spacing, typography, radii, shadows, getTheme } from '../../theme';
 import api, { resolveMediaUrl } from '../../utils/api';
+import { pickImageFromGallery, appendAssetToFormData, isLocalImageAsset } from '../../utils/imagePicker';
 import { useAuthStore } from '../../store/authStore';
 import { useSocket } from '../../context/SocketContext';
 import GlassCard from '../../components/glass/GlassCard';
@@ -266,8 +267,9 @@ export default function ChatScreen({ route, navigation }) {
     }
     emit('typing:stop', { conversationId });
 
-    const messageText = inputText.trim() || 'Sent an image attachment';
-    const attachmentUrl = attachedImage || undefined;
+    const selectedAsset = attachedImage;
+    const messageText = inputText.trim() || 'Sent an image';
+    const previewUri = typeof selectedAsset === 'string' ? selectedAsset : selectedAsset?.uri || null;
 
     // Optimistic message
     const tempId = `temp-${Date.now()}`;
@@ -276,7 +278,7 @@ export default function ChatScreen({ route, navigation }) {
       conversation: conversationId,
       sender: myId,
       text: messageText,
-      attachment: attachmentUrl || null,
+      attachment: previewUri,
       deliveredTo: [],
       readBy: [myId],
       createdAt: new Date().toISOString()
@@ -288,10 +290,20 @@ export default function ChatScreen({ route, navigation }) {
     setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 100);
 
     try {
-      const res = await api.post(`/conversations/${conversationId}/messages`, {
-        text: messageText,
-        attachment: attachmentUrl
-      });
+      let res;
+      if (selectedAsset && isLocalImageAsset(selectedAsset)) {
+        const formData = new FormData();
+        formData.append('text', messageText);
+        await appendAssetToFormData(formData, 'attachment', selectedAsset, 'chat', 0);
+        res = await api.post(`/conversations/${conversationId}/messages`, formData, {
+          timeout: 60000
+        });
+      } else {
+        res = await api.post(`/conversations/${conversationId}/messages`, {
+          text: messageText,
+          attachment: previewUri || undefined
+        });
+      }
       const savedMsg = res.data?.message;
       if (savedMsg?._id) {
         const savedId = toIdStr(savedMsg._id);
@@ -307,7 +319,7 @@ export default function ChatScreen({ route, navigation }) {
       }
     } catch (err) {
       console.error('Failed to send message:', err);
-      Alert.alert('Error', 'Message failed to send.');
+      Alert.alert('Error', err.response?.data?.error || 'Message failed to send.');
       // Remove optimistic message on error
       setMessages(prev => prev.filter(m => m._id !== tempId));
     } finally {
@@ -315,8 +327,11 @@ export default function ChatScreen({ route, navigation }) {
     }
   };
 
-  const handleAttachImageMock = () => {
-    setAttachedImage('https://picsum.photos/400/300');
+  const handleAttachImage = async () => {
+    const assets = await pickImageFromGallery({ allowsMultiple: false });
+    if (assets && assets[0]) {
+      setAttachedImage(assets[0]);
+    }
   };
 
   const handleRemoveImage = () => {
@@ -827,7 +842,10 @@ export default function ChatScreen({ route, navigation }) {
               }
             ]}
           >
-            <Image source={{ uri: attachedImage }} style={styles.previewThumb} />
+            <Image
+              source={{ uri: typeof attachedImage === 'string' ? attachedImage : attachedImage.uri }}
+              style={styles.previewThumb}
+            />
             <TouchableOpacity onPress={handleRemoveImage} style={styles.removePreviewBtn}>
               <Feather name="x" size={16} color="#fff" />
             </TouchableOpacity>
@@ -844,7 +862,7 @@ export default function ChatScreen({ route, navigation }) {
             }
           ]}
         >
-          <TouchableOpacity onPress={handleAttachImageMock} style={styles.attachBtn}>
+          <TouchableOpacity onPress={handleAttachImage} style={styles.attachBtn}>
             <Feather name="image" size={20} color={activeColors.textSecondary} />
           </TouchableOpacity>
           

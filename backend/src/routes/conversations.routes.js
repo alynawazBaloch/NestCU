@@ -1,11 +1,19 @@
 const express = require('express');
 const router = express.Router();
 const { protect } = require('../middleware/auth.middleware');
+const upload = require('../middleware/upload.middleware');
 const Conversation = require('../models/Conversation');
 const Message = require('../models/Message');
 const User = require('../models/User');
 const { emitToRoom, isUserOnline, isUserInRoom } = require('../services/socket.service');
 const { sendPush, createAppNotification } = require('../services/push.service');
+const { uploadImageBuffer } = require('../services/cloudinary.service');
+
+const chatAttachmentUpload = upload.fields([
+  { name: 'attachment', maxCount: 1 },
+  { name: 'image', maxCount: 1 },
+  { name: 'photo', maxCount: 1 },
+]);
 
 // GET /api/conversations - list all conversations for user
 router.get('/', protect, async (req, res, next) => {
@@ -14,7 +22,8 @@ router.get('/', protect, async (req, res, next) => {
       participants: req.user._id
     })
       .populate('participants', 'name email avatarUrl department yearOfStudy')
-      .sort({ updatedAt: -1 });
+      .sort({ updatedAt: -1 })
+      .lean();
 
     res.status(200).json({ conversations });
   } catch (err) {
@@ -101,7 +110,8 @@ router.get('/:id/messages', protect, async (req, res, next) => {
 
     const messages = await Message.find({ conversation: conversation._id })
       .populate('sender', 'name email avatarUrl department yearOfStudy')
-      .sort({ createdAt: 1 });
+      .sort({ createdAt: 1 })
+      .lean();
 
     // Mark incoming undelivered messages as delivered when recipient fetches the thread
     const undeliveredIds = messages
@@ -136,8 +146,8 @@ router.get('/:id/messages', protect, async (req, res, next) => {
   }
 });
 
-// POST /api/conversations/:id/messages - send message
-router.post('/:id/messages', protect, async (req, res, next) => {
+// POST /api/conversations/:id/messages - send message (supports JSON attachment URL or multipart/form-data image)
+router.post('/:id/messages', protect, chatAttachmentUpload, async (req, res, next) => {
   try {
     const conversation = await Conversation.findById(req.params.id);
     if (!conversation) {
@@ -150,10 +160,32 @@ router.post('/:id/messages', protect, async (req, res, next) => {
     }
 
     const { text, attachment } = req.body;
-    if (!text || text.trim() === '') {
+    const uploadedFile =
+      req.file ||
+      req.files?.attachment?.[0] ||
+      req.files?.image?.[0] ||
+      req.files?.photo?.[0] ||
+      null;
+
+    let attachmentUrl = typeof attachment === 'string' && attachment.trim() ? attachment.trim() : null;
+    if (uploadedFile && uploadedFile.buffer) {
+      try {
+        attachmentUrl = await uploadImageBuffer(uploadedFile.buffer, {
+          folder: 'nestcu/chat',
+          resource_type: 'image'
+        });
+      } catch (uploadErr) {
+        console.error('Chat image upload error:', uploadErr);
+        return res.status(502).json({ error: 'Photo upload failed, please try again.' });
+      }
+    }
+
+    const normalizedText = typeof text === 'string' ? text.trim() : '';
+    if (!normalizedText && !attachmentUrl) {
       return res.status(400).json({ error: 'Message text cannot be empty.' });
     }
-    if (text.length > 1000) {
+    const finalText = normalizedText || 'Sent an image';
+    if (finalText.length > 1000) {
       return res.status(400).json({ error: 'Message text cannot exceed 1000 characters.' });
     }
 
@@ -166,8 +198,8 @@ router.post('/:id/messages', protect, async (req, res, next) => {
     const message = new Message({
       conversation: conversation._id,
       sender: req.user._id,
-      text: text.trim(),
-      attachment: attachment || null,
+      text: finalText,
+      attachment: attachmentUrl || null,
       deliveredTo: recipientOnline ? [otherParticipantId] : [],
       readBy: [req.user._id]
     });
@@ -176,7 +208,7 @@ router.post('/:id/messages', protect, async (req, res, next) => {
 
     // Update conversation lastMessage & unread count
     conversation.lastMessage = {
-      text: text.trim(),
+      text: finalText,
       sender: req.user._id,
       createdAt: message.createdAt
     };
@@ -205,7 +237,7 @@ router.post('/:id/messages', protect, async (req, res, next) => {
 
     // Send in-app notification & background push notification if recipient isn't inside this active chat room
     if (otherParticipantId) {
-      const previewBody = text.trim() ? (text.length > 80 ? `${text.slice(0, 77)}...` : text) : 'Sent an image';
+      const previewBody = finalText.length > 80 ? `${finalText.slice(0, 77)}...` : finalText;
       await createAppNotification({
         userId: otherParticipantId,
         type: 'new_message',

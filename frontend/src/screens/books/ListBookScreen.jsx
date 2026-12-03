@@ -24,6 +24,8 @@ import Toast from '../../components/animated/Toast';
 import BookCoverPlaceholder from '../../components/books/BookCoverPlaceholder';
 import api from '../../utils/api';
 import { validateISBN, formatISBN, fetchBookByISBN } from '../../utils/isbn';
+import { pickImageFromGallery, appendAssetToFormData, isLocalImageAsset } from '../../utils/imagePicker';
+import { invalidateCache } from '../../utils/queryCache';
 
 const CONDITION_COLORS = {
   'Like New': { text: '#059669', bg: '#D1FAE5', border: '#10B981' },
@@ -179,29 +181,59 @@ export default function ListBookScreen({ navigation }) {
     return valid;
   };
 
+  const handlePickCoverPhoto = async () => {
+    const assets = await pickImageFromGallery({ allowsMultiple: false });
+    if (assets && assets[0]) {
+      setCoverPhoto(assets[0]);
+    }
+  };
+
   const handleSubmit = async () => {
     if (!validate()) return;
     setLoading(true);
 
     try {
-      const payload = {
-        title,
-        author: isBundle ? 'Multiple Authors' : author,
-        isbn: isBundle ? undefined : formatISBN(isbn),
-        courseCode,
-        semester,
-        condition,
-        exchangeOnly,
-        isBundle,
-        bundleItems: isBundle ? bundleItems : [],
-        price: exchangeOnly ? null : parseFloat(price),
-        coverPhoto,
-        description
-      };
+      if (isLocalImageAsset(coverPhoto)) {
+        const formData = new FormData();
+        formData.append('title', title.trim());
+        formData.append('author', isBundle ? 'Multiple Authors' : author.trim());
+        if (!isBundle && formatISBN(isbn)) {
+          formData.append('isbn', formatISBN(isbn));
+        }
+        if (courseCode.trim()) formData.append('courseCode', courseCode.trim());
+        if (semester.trim()) formData.append('semester', semester.trim());
+        formData.append('condition', condition);
+        formData.append('exchangeOnly', String(exchangeOnly));
+        formData.append('isBundle', String(isBundle));
+        formData.append('bundleItems', JSON.stringify(isBundle ? bundleItems : []));
+        if (!exchangeOnly && price !== '') {
+          formData.append('price', String(parseFloat(price)));
+        }
+        if (description.trim()) formData.append('description', description.trim());
+        await appendAssetToFormData(formData, 'photos', coverPhoto, 'book', 0);
+        await api.post('/books', formData, { timeout: 60000 });
+      } else {
+        const payload = {
+          title: title.trim(),
+          author: isBundle ? 'Multiple Authors' : author.trim(),
+          isbn: isBundle ? undefined : formatISBN(isbn),
+          courseCode: courseCode.trim(),
+          semester: semester.trim(),
+          condition,
+          exchangeOnly,
+          isBundle,
+          bundleItems: isBundle ? bundleItems : [],
+          price: exchangeOnly ? null : parseFloat(price),
+          coverPhoto: typeof coverPhoto === 'string' ? coverPhoto : null,
+          description: description.trim()
+        };
+        await api.post('/books', payload);
+      }
 
-      await api.post('/books', payload);
+      invalidateCache('books');
+      invalidateCache('home');
+      invalidateCache('explore');
 
-      setLoading(false);
       setShowSuccessAnim(true);
 
       setTimeout(() => {
@@ -211,9 +243,10 @@ export default function ListBookScreen({ navigation }) {
         }, 1500);
       }, 1000);
     } catch (err) {
-      setLoading(false);
-      const msg = err.response?.data?.error || 'Failed to list book';
+      const msg = err.response?.data?.error || err.response?.data?.message || err.message || 'Failed to list book';
       toastRef.current?.show(msg, 'error');
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -252,16 +285,52 @@ export default function ListBookScreen({ navigation }) {
           </TouchableOpacity>
 
           <View style={styles.formCard}>
-            {/* Live Cover Preview */}
+            {/* Live Cover Preview & Gallery Picker */}
             <View style={styles.previewContainer}>
               <BookCoverPlaceholder 
                 title={title || 'Book Title Preview'} 
                 author={author || 'Author Name'}
                 courseCode={courseCode}
-                coverPhoto={coverPhoto}
+                coverPhoto={typeof coverPhoto === 'string' ? coverPhoto : coverPhoto?.uri || null}
                 isBundle={isBundle}
                 height={120}
               />
+              <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.sm }}>
+                <TouchableOpacity
+                  onPress={handlePickCoverPhoto}
+                  style={{
+                    flex: 1,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 6,
+                    paddingVertical: 10,
+                    borderRadius: radii.md,
+                    borderWidth: 1,
+                    borderColor: colors.primary,
+                    backgroundColor: colors.primaryLight,
+                  }}
+                >
+                  <Feather name="image" size={16} color={colors.primary} />
+                  <Text style={{ ...typography.bodySmall, color: colors.primary, fontWeight: '700' }}>
+                    {coverPhoto ? 'Change Cover Photo' : 'Add Cover Photo'}
+                  </Text>
+                </TouchableOpacity>
+                {coverPhoto ? (
+                  <TouchableOpacity
+                    onPress={() => setCoverPhoto(null)}
+                    style={{
+                      paddingHorizontal: spacing.base,
+                      justifyContent: 'center',
+                      borderRadius: radii.md,
+                      borderWidth: 1,
+                      borderColor: colors.danger,
+                    }}
+                  >
+                    <Feather name="trash-2" size={16} color={colors.danger} />
+                  </TouchableOpacity>
+                ) : null}
+              </View>
             </View>
 
             {/* Bundle Toggle */}

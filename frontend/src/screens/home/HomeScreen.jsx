@@ -26,6 +26,7 @@ import { colors, typography, spacing, radii, shadows } from '../../theme';
 import { useAuthStore } from '../../store/authStore';
 import { useTabBarScroll } from '../../context/TabBarScrollContext';
 import api, { resolveMediaUrl } from '../../utils/api';
+import { fetchWithCache } from '../../utils/queryCache';
 import { triggerHaptic } from '../../utils/haptics';
 import SkeletonShimmer from '../../components/animated/SkeletonShimmer';
 import GlassCard from '../../components/glass/GlassCard';
@@ -58,10 +59,20 @@ export default function HomeScreen({ navigation }) {
   const scrollY = useSharedValue(0);
 
   const fetchHomeData = async () => {
-    setLoadingListings(true);
     try {
-      const response = await api.get('/home/recent-listings');
-      setRecentListings(response.data.listings || []);
+      await fetchWithCache(
+        'home:recent-listings',
+        async () => {
+          const response = await api.get('/home/recent-listings');
+          return response.data.listings || [];
+        },
+        {
+          onData: (listings) => {
+            setRecentListings(Array.isArray(listings) ? listings : []);
+            setLoadingListings(false);
+          },
+        }
+      );
     } catch (e) {
       if (e?.response?.status !== 401) {
         console.warn('Home listings fetch error:', e?.message || e);
@@ -148,7 +159,7 @@ export default function HomeScreen({ navigation }) {
         price: item.price !== undefined ? item.price : (item.exchangeOnly ? 'Exchange' : 0),
         rating: 4.9,
         tag: item.tag || (item.type ? item.type.charAt(0).toUpperCase() + item.type.slice(1) : 'Listing'),
-        imageUrl: item.imageUrl || item.coverPhoto || item.photos?.[0] || 'https://images.unsplash.com/photo-1555854877-bab0e564b8d5?w=800&q=80'
+        imageUrl: item.imageUrl || item.coverPhoto || item.photos?.[0] || null
       }));
     }
 
@@ -169,7 +180,7 @@ export default function HomeScreen({ navigation }) {
         price: item.price !== undefined ? item.price : (item.exchangeOnly ? 'Exchange' : 0),
         rating: 4.9,
         tag: item.tag || (item.type ? item.type.charAt(0).toUpperCase() + item.type.slice(1) : 'Listing'),
-        imageUrl: item.imageUrl || item.coverPhoto || item.photos?.[0] || 'https://images.unsplash.com/photo-1555854877-bab0e564b8d5?w=800&q=80'
+        imageUrl: item.imageUrl || item.coverPhoto || item.photos?.[0] || null
       }));
   };
 

@@ -7,7 +7,8 @@ import {
   ScrollView,
   Platform,
   TouchableOpacity,
-  Image
+  Image,
+  Alert
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Animated, { FadeInDown } from 'react-native-reanimated';
@@ -20,7 +21,13 @@ import NestCUMap from '../../components/common/NestCUMap';
 import Toast from '../../components/animated/Toast';
 import api from '../../utils/api';
 import { CAMPUS_DEFAULT_COORDS } from '../../utils/locationHelper';
-import { pickImagesFromLibrarySafely, takePhotoWithCameraSafely } from '../../utils/mediaPickerHelper';
+import {
+  pickImageFromGallery,
+  pickPhotoFromCamera,
+  appendAssetToFormData,
+  isLocalImageAsset,
+} from '../../utils/imagePicker';
+import { invalidateCache } from '../../utils/queryCache';
 
 const CUI_COORDS = { lat: CAMPUS_DEFAULT_COORDS.lat, lng: CAMPUS_DEFAULT_COORDS.lng };
 
@@ -102,38 +109,33 @@ export default function AddHostelListingScreen({ route, navigation }) {
   };
 
   const handlePickFromGallery = async () => {
-    const remaining = Math.max(1, 6 - photos.length);
-    const res = await pickImagesFromLibrarySafely({
-      allowsMultipleSelection: true,
-      selectionLimit: remaining,
-    });
-    if (!res.granted && res.error) {
-      toastRef.current?.show(res.error, 'error');
+    const remaining = Math.max(0, 6 - photos.length);
+    if (remaining === 0) {
+      toastRef.current?.show('Maximum 6 photos allowed', 'warning');
       return;
     }
-    if (!res.canceled && res.assets.length > 0) {
-      const newUris = res.assets.map((a) => a.uri).filter(Boolean);
-      setPhotos((prev) => [...prev, ...newUris].slice(0, 6));
-    } else if (res.error) {
-      toastRef.current?.show(res.error, 'error');
+    const assets = await pickImageFromGallery({
+      allowsMultiple: true,
+      maxCount: remaining,
+    });
+    if (assets && assets.length > 0) {
+      setPhotos((prev) => [...prev, ...assets].slice(0, 6));
     }
   };
 
   const handleTakePhotoWithCamera = async () => {
-    const res = await takePhotoWithCameraSafely({
+    if (photos.length >= 6) {
+      toastRef.current?.show('Maximum 6 photos allowed', 'warning');
+      return;
+    }
+    const asset = await pickPhotoFromCamera({
       allowsEditing: true,
       aspect: [4, 3],
     });
-    if (!res.granted && res.error) {
-      toastRef.current?.show(res.error, 'error');
-      return;
-    }
-    if (!res.canceled && res.assets.length > 0 && res.assets[0]?.uri) {
-      setPhotos((prev) => [...prev, res.assets[0].uri].slice(0, 6));
+    if (asset?.uri) {
+      setPhotos((prev) => [...prev, asset].slice(0, 6));
       setIsCameraUploaded(true);
       toastRef.current?.show('📷 In-app camera photo added (Verified badge active)', 'success');
-    } else if (res.error) {
-      toastRef.current?.show(res.error, 'error');
     }
   };
 
@@ -200,70 +202,73 @@ export default function AddHostelListingScreen({ route, navigation }) {
   };
 
   const handleSubmit = async () => {
-    if (!validateStep3()) return;
+    if (!validateStep3() || loading) return;
     setLoading(true);
 
     try {
-      const localPhotos = photos.filter((uri) => typeof uri === 'string' && /^(file:|content:|ph:)/i.test(uri));
-      const remotePhotos = photos.filter((uri) => typeof uri === 'string' && !/^(file:|content:|ph:)/i.test(uri));
+      const localPhotos = photos.filter(isLocalImageAsset);
+      const remotePhotos = photos.filter(
+        (p) => typeof p === 'string' && /^https?:\/\//i.test(p)
+      );
 
-      if (editHostel?._id) {
-        const payload = {
-          name: name.trim(),
-          address: address.trim(),
-          distanceFromCUI: parseFloat(distance),
-          pricePerMonth: parseFloat(price),
-          genderPolicy: genderPolicy.toLowerCase(),
-          amenities,
-          description: description.trim(),
-          contactNumber: contact.trim(),
-          coordinates,
-          photos: photos.length > 0 ? photos : ['https://images.unsplash.com/photo-1555854877-bab0e564b8d5?w=800'],
-          isCameraUploaded
-        };
-        await api.put(`/hostels/${editHostel._id}`, payload);
-        toastRef.current?.show('Listing updated and submitted for review!', 'success');
-      } else if (localPhotos.length > 0) {
+      const parsedDist = parseFloat(distance);
+      const parsedPrice = parseFloat(price);
+
+      if (localPhotos.length > 0) {
         const formData = new FormData();
         formData.append('name', name.trim());
+        formData.append('title', name.trim());
         formData.append('address', address.trim());
-        formData.append('distanceFromCUI', String(parseFloat(distance)));
-        formData.append('pricePerMonth', String(parseFloat(price)));
+        formData.append('distanceFromCUI', String(isNaN(parsedDist) ? 1.0 : parsedDist));
+        formData.append('pricePerMonth', String(parsedPrice));
         formData.append('genderPolicy', genderPolicy.toLowerCase());
-        formData.append('amenities', amenities.join(','));
+        formData.append('amenities', JSON.stringify(amenities));
         formData.append('description', description.trim());
         formData.append('contactNumber', contact.trim());
         formData.append('coordinates', JSON.stringify(coordinates));
         formData.append('isCameraUploaded', String(isCameraUploaded));
-        remotePhotos.forEach((url) => formData.append('photos', url));
-        localPhotos.forEach((uri, idx) => {
-          formData.append('photos', {
-            uri,
-            name: `hostel_${Date.now()}_${idx}.jpg`,
-            type: 'image/jpeg',
-          });
-        });
-        await api.post('/hostels', formData, { timeout: 60000 });
-        toastRef.current?.show('Hostel listing published!', 'success');
+        if (remotePhotos.length > 0) {
+          formData.append('existingPhotos', JSON.stringify(remotePhotos));
+        }
+        for (let idx = 0; idx < localPhotos.length; idx++) {
+          await appendAssetToFormData(formData, 'photos', localPhotos[idx], 'hostel', idx);
+        }
+
+        if (editHostel?._id) {
+          await api.put(`/hostels/${editHostel._id}`, formData, { timeout: 60000 });
+          toastRef.current?.show('Listing updated and published!', 'success');
+        } else {
+          await api.post('/hostels', formData, { timeout: 60000 });
+          toastRef.current?.show('Hostel listing published!', 'success');
+        }
       } else {
         const payload = {
           name: name.trim(),
+          title: name.trim(),
           address: address.trim(),
-          distanceFromCUI: parseFloat(distance),
-          pricePerMonth: parseFloat(price),
+          distanceFromCUI: isNaN(parsedDist) ? 1.0 : parsedDist,
+          pricePerMonth: parsedPrice,
           genderPolicy: genderPolicy.toLowerCase(),
           amenities,
           description: description.trim(),
           contactNumber: contact.trim(),
           coordinates,
-          photos: remotePhotos.length > 0 ? remotePhotos : ['https://images.unsplash.com/photo-1555854877-bab0e564b8d5?w=800'],
+          photos: remotePhotos,
           isCameraUploaded
         };
-        await api.post('/hostels', payload);
-        toastRef.current?.show('Hostel listing published!', 'success');
+
+        if (editHostel?._id) {
+          await api.put(`/hostels/${editHostel._id}`, payload);
+          toastRef.current?.show('Listing updated and published!', 'success');
+        } else {
+          await api.post('/hostels', payload);
+          toastRef.current?.show('Hostel listing published!', 'success');
+        }
       }
 
-      setLoading(false);
+      invalidateCache('hostels');
+      invalidateCache('home');
+      invalidateCache('explore');
 
       setTimeout(() => {
         if (editHostel?._id) {
@@ -273,11 +278,17 @@ export default function AddHostelListingScreen({ route, navigation }) {
         } else {
           navigation.replace('HostelList');
         }
-      }, 1200);
+      }, 900);
     } catch (err) {
-      setLoading(false);
-      const msg = err.response?.data?.error || 'Failed to submit listing';
+      const msg =
+        err.response?.data?.error ||
+        err.response?.data?.message ||
+        err.message ||
+        'Failed to submit listing. Please try again.';
       toastRef.current?.show(msg, 'error');
+      Alert.alert('Listing Error', msg);
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -468,9 +479,9 @@ export default function AddHostelListingScreen({ route, navigation }) {
 
               {/* Photo Thumbnails */}
               <View style={styles.thumbnailsGrid}>
-                {photos.map((uri, idx) => (
+                {photos.map((p, idx) => (
                   <View key={idx} style={styles.thumbnailWrapper}>
-                    <Image source={{ uri }} style={styles.thumbImg} />
+                    <Image source={{ uri: typeof p === 'string' ? p : p.uri }} style={styles.thumbImg} />
                     <TouchableOpacity style={styles.removePhotoBtn} onPress={() => handleRemovePhoto(idx)}>
                       <Feather name="x" size={12} color="#FFFFFF" />
                     </TouchableOpacity>

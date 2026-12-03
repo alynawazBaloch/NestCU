@@ -16,6 +16,7 @@ import Animated, { FadeInUp, useAnimatedStyle, useSharedValue, withSpring } from
 import { Feather } from '@expo/vector-icons';
 import { colors, typography, spacing, radii, shadows } from '../../theme';
 import api from '../../utils/api';
+import { fetchWithCache } from '../../utils/queryCache';
 import FilterChip from '../../components/animated/FilterChip';
 import SkeletonShimmer from '../../components/animated/SkeletonShimmer';
 import BottomSheet from '../../components/animated/BottomSheet';
@@ -91,15 +92,29 @@ export default function BookMarketplaceScreen({ navigation }) {
   };
 
   const fetchBooks = useCallback(async () => {
-    setLoading(true);
+    const url = `/books?semester=${selectedSemester}&condition=${selectedCondition}&exchangeOnly=${exchangeOnly}&isBundle=${isBundleOnly}&q=${encodeURIComponent(search)}`;
+    let hadCache = false;
     try {
-      let url = `/books?semester=${selectedSemester}&condition=${selectedCondition}&exchangeOnly=${exchangeOnly}&isBundle=${isBundleOnly}&q=${encodeURIComponent(search)}`;
-      const response = await api.get(url);
-      setBooks(response.data.books || []);
+      await fetchWithCache(
+        `books:${url}`,
+        async () => {
+          const response = await api.get(url);
+          return response.data.books || [];
+        },
+        {
+          onData: (list, { fromCache }) => {
+            if (fromCache) hadCache = true;
+            setBooks(Array.isArray(list) ? list : []);
+            setLoading(false);
+          },
+        }
+      );
       fetchSavedBooks();
     } catch (e) {
       console.error(e);
-      toastRef.current?.show('Failed to fetch books', 'error');
+      if (!hadCache) {
+        toastRef.current?.show('Failed to fetch books', 'error');
+      }
     } finally {
       setLoading(false);
     }

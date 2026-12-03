@@ -19,6 +19,8 @@ import SuccessLottie from '../../components/animated/SuccessLottie';
 import Toast from '../../components/animated/Toast';
 import BottomSheet from '../../components/animated/BottomSheet';
 import api from '../../utils/api';
+import { pickImageFromGallery, appendAssetToFormData, isLocalImageAsset } from '../../utils/imagePicker';
+import { invalidateCache } from '../../utils/queryCache';
 
 export default function ListTechItemScreen({ navigation }) {
   const toastRef = useRef(null);
@@ -101,19 +103,16 @@ export default function ListTechItemScreen({ navigation }) {
     setBundleItems(prev => prev.filter((_, i) => i !== idx));
   };
 
-  const handleAddSamplePhoto = () => {
-    if (photos.length >= 5) {
+  const handlePickPhotos = async () => {
+    const remaining = Math.max(0, 5 - photos.length);
+    if (remaining === 0) {
       toastRef.current?.show('Maximum 5 photos allowed', 'warning');
       return;
     }
-    const sampleUrls = [
-      'https://images.unsplash.com/photo-1517336714731-489689fd1ca8?w=800',
-      'https://images.unsplash.com/photo-1588872657578-7efd1f1555ed?w=800',
-      'https://images.unsplash.com/photo-1544244015-0df4b3ffc6b0?w=800',
-      'https://images.unsplash.com/photo-1587829741301-dc798b83add3?w=800'
-    ];
-    const newPhoto = sampleUrls[photos.length % sampleUrls.length];
-    setPhotos(prev => [...prev, newPhoto]);
+    const assets = await pickImageFromGallery({ allowsMultiple: true, maxCount: remaining });
+    if (assets && assets.length > 0) {
+      setPhotos(prev => [...prev, ...assets].slice(0, 5));
+    }
   };
 
   const removePhoto = (idx) => {
@@ -168,23 +167,54 @@ export default function ListTechItemScreen({ navigation }) {
     if (compatibleWith) specsPayload.compatibleWith = compatibleWith.trim();
 
     try {
-      await api.post('/tech', {
-        name: name.trim(),
-        category,
-        condition,
-        price: parseFloat(price),
-        description: description.trim(),
-        photos,
-        specs: specsPayload,
-        hasReceipt,
-        hasWarranty,
-        warrantyUntil: hasWarranty ? warrantyUntil.trim() : '',
-        workingConditionChecklist: checklist,
-        isBundle,
-        bundleItems: isBundle ? bundleItems : []
-      });
+      const localPhotos = photos.filter(isLocalImageAsset);
+      const remotePhotos = photos.filter((p) => typeof p === 'string' && /^https?:\/\//i.test(p));
 
-      setLoading(false);
+      if (localPhotos.length > 0) {
+        const formData = new FormData();
+        formData.append('name', name.trim());
+        formData.append('category', category);
+        formData.append('condition', condition);
+        formData.append('price', String(parseFloat(price)));
+        formData.append('description', description.trim());
+        formData.append('specs', JSON.stringify(specsPayload));
+        formData.append('hasReceipt', String(hasReceipt));
+        formData.append('hasWarranty', String(hasWarranty));
+        if (hasWarranty && warrantyUntil.trim()) {
+          formData.append('warrantyUntil', warrantyUntil.trim());
+        }
+        formData.append('workingConditionChecklist', JSON.stringify(checklist));
+        formData.append('isBundle', String(isBundle));
+        formData.append('bundleItems', JSON.stringify(isBundle ? bundleItems : []));
+        if (remotePhotos.length > 0) {
+          formData.append('photos', JSON.stringify(remotePhotos));
+        }
+        for (let idx = 0; idx < localPhotos.length; idx++) {
+          await appendAssetToFormData(formData, 'photos', localPhotos[idx], 'tech', idx);
+        }
+        await api.post('/tech', formData, { timeout: 60000 });
+      } else {
+        await api.post('/tech', {
+          name: name.trim(),
+          category,
+          condition,
+          price: parseFloat(price),
+          description: description.trim(),
+          photos: remotePhotos,
+          specs: specsPayload,
+          hasReceipt,
+          hasWarranty,
+          warrantyUntil: hasWarranty ? warrantyUntil.trim() : '',
+          workingConditionChecklist: checklist,
+          isBundle,
+          bundleItems: isBundle ? bundleItems : []
+        });
+      }
+
+      invalidateCache('tech');
+      invalidateCache('home');
+      invalidateCache('explore');
+
       setShowSuccessAnim(true);
 
       setTimeout(() => {
@@ -194,9 +224,10 @@ export default function ListTechItemScreen({ navigation }) {
         }, 1200);
       }, 1000);
     } catch (err) {
-      setLoading(false);
-      const msg = err.response?.data?.error || 'Failed to list tech item';
+      const msg = err.response?.data?.error || err.response?.data?.message || err.message || 'Failed to list tech item';
       toastRef.current?.show(msg, 'error');
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -261,21 +292,21 @@ export default function ListTechItemScreen({ navigation }) {
               placeholder="e.g. 65000"
             />
 
-            {/* Photos Upload Simulation */}
+            {/* Device Gallery Photos */}
             <Text style={styles.sectionLabel}>Photos (Up to 5)</Text>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.photoList}>
               {photos.map((p, idx) => (
                 <View key={idx} style={styles.photoThumb}>
-                  <Image source={{ uri: p }} style={styles.thumbImg} />
+                  <Image source={{ uri: typeof p === 'string' ? p : p.uri }} style={styles.thumbImg} />
                   <TouchableOpacity style={styles.removePhotoBtn} onPress={() => removePhoto(idx)}>
                     <Feather name="x" size={12} color="#FFFFFF" />
                   </TouchableOpacity>
                 </View>
               ))}
               {photos.length < 5 && (
-                <TouchableOpacity style={styles.addPhotoBox} onPress={handleAddSamplePhoto}>
-                  <Feather name="camera" size={22} color={colors.primary} />
-                  <Text style={styles.addPhotoText}>Add Photo</Text>
+                <TouchableOpacity style={styles.addPhotoBox} onPress={handlePickPhotos}>
+                  <Feather name="image" size={22} color={colors.primary} />
+                  <Text style={styles.addPhotoText}>Add Photos</Text>
                 </TouchableOpacity>
               )}
             </ScrollView>

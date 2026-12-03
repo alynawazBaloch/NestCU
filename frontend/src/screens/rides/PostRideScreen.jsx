@@ -31,6 +31,7 @@ import AnimatedButton from '../../components/animated/AnimatedButton';
 import SuccessLottie from '../../components/animated/SuccessLottie';
 import Toast from '../../components/animated/Toast';
 import api from '../../utils/api';
+import { invalidateCache } from '../../utils/queryCache';
 import { useAuthStore } from '../../store/authStore';
 import LocationPicker from '../../components/maps/LocationPicker';
 import GlassCard from '../../components/glass/GlassCard';
@@ -286,6 +287,9 @@ export default function PostRideScreen({ navigation }) {
 
       const response = await api.post('/rides', payload);
 
+      invalidateCache('rides');
+      invalidateCache('home');
+      invalidateCache('explore');
       await saveFrequentRoute(from, to);
 
       setLoading(false);

@@ -17,6 +17,7 @@ import Animated, { FadeInDown, FadeInRight } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';
 import { colors, typography, spacing, radii, shadows } from '../../theme';
 import api from '../../utils/api';
+import { fetchWithCache } from '../../utils/queryCache';
 import GlassCard from '../../components/glass/GlassCard';
 import FilterChip from '../../components/animated/FilterChip';
 import SkeletonShimmer from '../../components/animated/SkeletonShimmer';
@@ -55,31 +56,47 @@ export default function TechMarketplaceScreen({ navigation }) {
   const accessoryTypes = ['Charger', 'Mouse', 'Keyboard', 'Headphone', 'Bag/Sleeve', 'Hub/Adapter'];
 
   const fetchTechItems = useCallback(async () => {
-    setLoading(true);
+    const params = {};
+    if (selectedCategory && selectedCategory !== 'All') params.category = selectedCategory;
+    if (selectedCondition) params.condition = selectedCondition;
+    if (search) params.q = search;
+    if (minPrice) params.priceMin = minPrice;
+    if (maxPrice) params.priceMax = maxPrice;
+    if (selectedBrand) params.brand = selectedBrand;
+    if (selectedMinRam) params.minRam = selectedMinRam;
+    if (selectedAccessoryType) params.accessoryType = selectedAccessoryType;
+    if (warrantyOnly) params.hasWarranty = true;
+    if (bundleOnly) params.isBundle = true;
+
+    const cacheKey = `tech:${JSON.stringify(params)}`;
+    let hadCache = false;
     try {
-      const params = {};
-      if (selectedCategory && selectedCategory !== 'All') params.category = selectedCategory;
-      if (selectedCondition) params.condition = selectedCondition;
-      if (search) params.q = search;
-      if (minPrice) params.priceMin = minPrice;
-      if (maxPrice) params.priceMax = maxPrice;
-      if (selectedBrand) params.brand = selectedBrand;
-      if (selectedMinRam) params.minRam = selectedMinRam;
-      if (selectedAccessoryType) params.accessoryType = selectedAccessoryType;
-      if (warrantyOnly) params.hasWarranty = true;
-      if (bundleOnly) params.isBundle = true;
-
-      const [techRes, savedRes] = await Promise.all([
-        api.get('/tech', { params }),
-        api.get('/tech/saved').catch(() => ({ data: { savedTech: [] } }))
-      ]);
-
-      setTechItems(techRes.data.techItems || []);
-      const savedIds = new Set((savedRes.data.savedTech || []).map(item => item._id));
-      setSavedItemIds(savedIds);
+      await fetchWithCache(
+        cacheKey,
+        async () => {
+          const [techRes, savedRes] = await Promise.all([
+            api.get('/tech', { params }),
+            api.get('/tech/saved').catch(() => ({ data: { savedTech: [] } }))
+          ]);
+          return {
+            techItems: techRes.data.techItems || [],
+            savedIds: (savedRes.data.savedTech || []).map(item => item._id),
+          };
+        },
+        {
+          onData: (cached, { fromCache }) => {
+            if (fromCache) hadCache = true;
+            setTechItems(cached?.techItems || []);
+            setSavedItemIds(new Set(cached?.savedIds || []));
+            setLoading(false);
+          },
+        }
+      );
     } catch (e) {
       console.error('Error fetching tech items:', e);
-      toastRef.current?.show('Failed to fetch tech items', 'error');
+      if (!hadCache) {
+        toastRef.current?.show('Failed to fetch tech items', 'error');
+      }
     } finally {
       setLoading(false);
     }

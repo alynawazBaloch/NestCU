@@ -16,6 +16,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Feather } from '@expo/vector-icons';
 import { colors, typography, spacing, radii, shadows } from '../../theme';
 import api from '../../utils/api';
+import { fetchWithCache } from '../../utils/queryCache';
 import { useAuthStore } from '../../store/authStore';
 import FilterChip from '../../components/animated/FilterChip';
 import SkeletonShimmer from '../../components/animated/SkeletonShimmer';
@@ -145,16 +146,36 @@ export default function RidesHomeScreen({ navigation }) {
   };
 
   const fetchRides = useCallback(async () => {
-    setLoading(true);
+    const params = [];
+    if (fromQuery) params.push(`from=${encodeURIComponent(fromQuery)}`);
+    if (toQuery) params.push(`to=${encodeURIComponent(toQuery)}`);
+    if (minSeats > 1) params.push(`minSeats=${minSeats}`);
+    if (sameGenderFilter) params.push('sameGenderOnly=true');
+    const url = params.length > 0 ? `/rides?${params.join('&')}` : '/rides';
+    const cacheKey = `rides:${url}`;
+
+    let hadCache = false;
     try {
-      const url = `/rides?from=${encodeURIComponent(fromQuery)}&to=${encodeURIComponent(toQuery)}&minSeats=${minSeats}&sameGenderOnly=${sameGenderFilter}`;
-      const response = await api.get(url);
-      const data = response.data;
-      const list = Array.isArray(data) ? data : (Array.isArray(data?.rides) ? data.rides : []);
-      setRides(list);
+      await fetchWithCache(
+        cacheKey,
+        async () => {
+          const response = await api.get(url);
+          const data = response.data;
+          return Array.isArray(data) ? data : (Array.isArray(data?.rides) ? data.rides : []);
+        },
+        {
+          onData: (list, { fromCache }) => {
+            if (fromCache) hadCache = true;
+            setRides(Array.isArray(list) ? list : []);
+            setLoading(false);
+          },
+        }
+      );
     } catch (e) {
       console.error(e);
-      toastRef.current?.show('Failed to fetch rides', 'error');
+      if (!hadCache) {
+        toastRef.current?.show('Failed to fetch rides', 'error');
+      }
     } finally {
       setLoading(false);
     }

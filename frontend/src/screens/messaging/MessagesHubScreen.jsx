@@ -16,6 +16,7 @@ import { Feather } from '@expo/vector-icons';
 import { Image as ExpoImage } from 'expo-image';
 import { colors, spacing, typography, radii, shadows } from '../../theme';
 import api, { resolveMediaUrl } from '../../utils/api';
+import { fetchWithCache } from '../../utils/queryCache';
 import { useAuthStore } from '../../store/authStore';
 import { useSocket } from '../../context/SocketContext';
 import { useTabBarScroll } from '../../context/TabBarScrollContext';
@@ -45,10 +46,21 @@ export default function MessagesHubScreen({ navigation }) {
 
   const fetchConversations = async () => {
     try {
-      const res = await api.get('/conversations');
-      const convs = res.data.conversations || [];
-      setConversations(convs);
-      syncUnreadTotal(convs);
+      await fetchWithCache(
+        'conversations:list',
+        async () => {
+          const res = await api.get('/conversations');
+          return res.data.conversations || [];
+        },
+        {
+          onData: (convs) => {
+            const list = Array.isArray(convs) ? convs : [];
+            setConversations(list);
+            syncUnreadTotal(list);
+            setLoading(false);
+          },
+        }
+      );
     } catch (err) {
       console.error('Error fetching conversations:', err);
     } finally {

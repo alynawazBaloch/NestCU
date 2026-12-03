@@ -39,12 +39,14 @@ const autoExpirePastRides = async () => {
 
 exports.getRides = async (req, res, next) => {
   try {
-    autoExpirePastRides();
-
     const { date, from, to, minSeats, exclude, sameGenderOnly } = req.query;
-    const filter = { status: 'active', isActive: true, isDeleted: false };
+    const filter = {
+      status: { $in: ['active', 'open'] },
+      isActive: { $ne: false },
+      isDeleted: { $ne: true }
+    };
 
-    if (date) {
+    if (date && String(date).trim()) {
       const queryDate = new Date(date);
       if (!isNaN(queryDate.getTime())) {
         const startOfDay = new Date(queryDate);
@@ -55,11 +57,6 @@ exports.getRides = async (req, res, next) => {
         endOfDay.setUTCHours(endOfDay.getUTCHours() + 6);
         filter.date = { $gte: startOfDay, $lte: endOfDay };
       }
-    } else {
-      const yesterday = new Date();
-      yesterday.setUTCHours(0, 0, 0, 0);
-      yesterday.setUTCDate(yesterday.getUTCDate() - 1);
-      filter.date = { $gte: yesterday };
     }
 
     const andClauses = [];
@@ -97,8 +94,9 @@ exports.getRides = async (req, res, next) => {
     let rides = await Ride.find(filter)
       .populate('driver', 'name email avatarUrl phone department yearOfStudy communityRating noShowCount gender')
       .populate('passengers.user', 'name avatarUrl gender')
-      .sort({ date: 1, createdAt: -1 })
-      .limit(50);
+      .sort({ createdAt: -1 })
+      .limit(50)
+      .lean();
 
     // Client/query gender filter: If user requests same gender only, filter appropriately
     if (sameGenderOnly === 'true' && req.user) {

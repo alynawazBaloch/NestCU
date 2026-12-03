@@ -6,6 +6,7 @@ const { getExploreFeed, getRecentListings, searchAll } = require('../controllers
 router.use(protect);
 
 router.get('/', getExploreFeed);
+router.get('/feed', getExploreFeed);
 router.get('/explore', getExploreFeed);
 router.get('/recent-listings', getRecentListings);
 router.get('/search', searchAll);

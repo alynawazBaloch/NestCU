@@ -22,6 +22,7 @@ const express = require('express');
 const mongoose = require('mongoose');
 const cors = require('cors');
 const helmet = require('helmet');
+const compression = require('compression');
 const mongoSanitize = require('express-mongo-sanitize');
 const xss = require('xss-clean');
 const authRoutes = require('./routes/auth.routes');
@@ -42,6 +43,7 @@ app.use((req, res, next) => {
 });
 
 // Standard middlewares
+app.use(compression());
 app.use(helmet({
   crossOriginResourcePolicy: { policy: 'cross-origin' }
 }));
@@ -178,6 +180,7 @@ app.use('/api/profile', require('./routes/profile.routes'));
 app.use('/api/users', require('./routes/profile.routes'));
 app.use('/api/reports', require('./routes/reports.routes'));
 app.use('/api/app-config', require('./routes/app-config.routes'));
+app.use('/api/uploads', require('./routes/uploads.routes'));
 
 // Root Route
 app.get('/', (req, res) => {

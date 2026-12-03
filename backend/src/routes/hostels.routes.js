@@ -29,7 +29,7 @@ router.route('/profile/roommate-profile').put(updateRoommateProfile);
 
 router.route('/:id')
   .get(getHostelById)
-  .put(updateHostel)
+  .put(upload.array('photos', 6), updateHostel)
   .delete(deleteHostel);
 
 router.route('/:id/review').post(createHostelReview);

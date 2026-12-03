@@ -13,6 +13,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { Feather } from '@expo/vector-icons';
 import { colors, spacing, typography, radii, shadows } from '../../theme';
 import api from '../../utils/api';
+import { fetchWithCache } from '../../utils/queryCache';
 import ExpandableFAB from '../../components/animated/ExpandableFAB';
 
 export default function AcademicHubHomeScreen({ navigation }) {
@@ -23,13 +24,27 @@ export default function AcademicHubHomeScreen({ navigation }) {
 
   const fetchData = async () => {
     try {
-      const res = await api.get('/academic/stats');
-      setStats({
-        fypCount: res.data.fypCount,
-        codingCount: res.data.codingCount,
-        resourceCount: res.data.resourceCount,
-      });
-      setActivity(res.data.recentActivity || []);
+      await fetchWithCache(
+        'academic:stats',
+        async () => {
+          const res = await api.get('/academic/stats');
+          return {
+            stats: {
+              fypCount: res.data.fypCount,
+              codingCount: res.data.codingCount,
+              resourceCount: res.data.resourceCount,
+            },
+            activity: res.data.recentActivity || [],
+          };
+        },
+        {
+          onData: (cached) => {
+            if (cached?.stats) setStats(cached.stats);
+            if (cached?.activity) setActivity(cached.activity);
+            setLoading(false);
+          },
+        }
+      );
     } catch (err) {
       console.error('Error fetching academic hub home data:', err);
     } finally {

@@ -39,19 +39,27 @@ export default function App() {
       })
       .catch(() => {});
 
-    // Warm up Render backend on startup so cold starts finish before login/register
-    api
-      .get('/health', {
-        timeout: 60000,
-        headers: {
-          'X-Skip-Auth-Redirect': 'true',
-          'X-Skip-Cold-Start-Retry': 'true',
-        },
-      })
-      .catch(() => {});
+    // Keep Render backend warm on launch and every 4 minutes while app is active
+    const keepRenderAlive = () => {
+      const hasToken = Boolean(useAuthStore.getState().accessToken);
+      const endpoint = hasToken ? '/home/feed?limit=5' : '/health';
+      api
+        .get(endpoint, {
+          timeout: 25000,
+          headers: {
+            'X-Skip-Auth-Redirect': 'true',
+            'X-Skip-Cold-Start-Retry': 'true',
+          },
+        })
+        .catch(() => {});
+    };
+
+    keepRenderAlive();
+    const keepAliveInterval = setInterval(keepRenderAlive, 4 * 60 * 1000);
 
     const cleanup = setupPushNotificationListeners();
     return () => {
+      clearInterval(keepAliveInterval);
       if (cleanup) cleanup();
     };
   }, []);

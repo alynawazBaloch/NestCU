@@ -32,9 +32,15 @@ router.route('/saved-searches')
 
 router.delete('/saved-searches/:id', deleteSavedSearch);
 
+const bookPhotoUpload = upload.fields([
+  { name: 'photos', maxCount: 1 },
+  { name: 'cover', maxCount: 1 },
+  { name: 'coverPhoto', maxCount: 1 }
+]);
+
 router.route('/')
   .get(getBooks)
-  .post(upload.array('photos', 1), createBook);
+  .post(bookPhotoUpload, createBook);
 
 router.post('/:id/save', toggleSaveBook);
 router.post('/:id/exchange-proposal', proposeExchange);

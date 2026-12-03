@@ -17,6 +17,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { Feather } from '@expo/vector-icons';
 import { colors, typography, spacing, radii, shadows } from '../../theme';
 import api from '../../utils/api';
+import { fetchWithCache } from '../../utils/queryCache';
 import { useTabBarScroll } from '../../context/TabBarScrollContext';
 import { triggerHaptic } from '../../utils/haptics';
 import GlassCard from '../../components/glass/GlassCard';
@@ -98,11 +99,10 @@ export default function ExploreScreen({ navigation }) {
     if (isRefresh) {
       setRefreshing(true);
       setError(null);
-    } else if (!cur) {
-      setLoadingInitial(true);
-      setError(null);
-    } else {
+    } else if (cur) {
       setLoadingMore(true);
+    } else {
+      setError(null);
     }
 
     try {
@@ -111,19 +111,36 @@ export default function ExploreScreen({ navigation }) {
         url += `&cursor=${cur}`;
       }
 
-      const res = await api.get(url);
-      const newItems = res.data.items || [];
-      const nextCur = res.data.nextCursor || null;
-      const more = Boolean(res.data.hasMore);
-
-      if (isRefresh || !cur) {
-        setItems(newItems);
+      if (!cur) {
+        await fetchWithCache(
+          `explore:${mod}`,
+          async () => {
+            const res = await api.get(url);
+            return {
+              items: res.data.items || [],
+              nextCursor: res.data.nextCursor || null,
+              hasMore: Boolean(res.data.hasMore),
+            };
+          },
+          {
+            onData: (cached) => {
+              setItems(cached?.items || []);
+              setCursor(cached?.nextCursor || null);
+              setHasMore(Boolean(cached?.hasMore));
+              setLoadingInitial(false);
+            },
+          }
+        );
       } else {
-        setItems(prev => [...prev, ...newItems]);
-      }
+        const res = await api.get(url);
+        const newItems = res.data.items || [];
+        const nextCur = res.data.nextCursor || null;
+        const more = Boolean(res.data.hasMore);
 
-      setCursor(nextCur);
-      setHasMore(more);
+        setItems(prev => [...prev, ...newItems]);
+        setCursor(nextCur);
+        setHasMore(more);
+      }
     } catch (err) {
       console.warn('Explore feed error:', err?.message || err);
       setError(err?.response?.data?.error || 'Failed to load explore feed. Please try again.');

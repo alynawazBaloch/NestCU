@@ -8,31 +8,33 @@ const StudyResource = require('../models/StudyResource');
 // GET /api/academic/stats - stats and recent activity feed
 router.get('/stats', protect, async (req, res, next) => {
   try {
-    const fypCount = await FYPPost.countDocuments({});
-    const codingCount = await CodingQuestion.countDocuments({});
-    const resourceCount = await StudyResource.countDocuments({});
-
-    // Fetch recent 4 items of each type to mix
-    const latestFyp = await FYPPost.find({})
-      .sort({ createdAt: -1 })
-      .limit(4)
-      .populate('author', 'name email avatarUrl department yearOfStudy');
-
-    const latestCoding = await CodingQuestion.find({})
-      .sort({ createdAt: -1 })
-      .limit(4)
-      .populate('author', 'name email avatarUrl department yearOfStudy');
-
-    const latestResources = await StudyResource.find({})
-      .sort({ createdAt: -1 })
-      .limit(4)
-      .populate('uploader', 'name email avatarUrl department yearOfStudy');
+    // Run counts and recent feeds in parallel for fast response
+    const [fypCount, codingCount, resourceCount, latestFyp, latestCoding, latestResources] = await Promise.all([
+      FYPPost.countDocuments({}),
+      CodingQuestion.countDocuments({}),
+      StudyResource.countDocuments({}),
+      FYPPost.find({})
+        .sort({ createdAt: -1 })
+        .limit(4)
+        .populate('author', 'name email avatarUrl department yearOfStudy')
+        .lean(),
+      CodingQuestion.find({})
+        .sort({ createdAt: -1 })
+        .limit(4)
+        .populate('author', 'name email avatarUrl department yearOfStudy')
+        .lean(),
+      StudyResource.find({})
+        .sort({ createdAt: -1 })
+        .limit(4)
+        .populate('uploader', 'name email avatarUrl department yearOfStudy')
+        .lean()
+    ]);
 
     // Combine and mark type
     const mixedActivity = [
-      ...latestFyp.map(item => ({ ...item.toObject(), activityType: 'fyp' })),
-      ...latestCoding.map(item => ({ ...item.toObject(), activityType: 'coding' })),
-      ...latestResources.map(item => ({ ...item.toObject(), activityType: 'resource' }))
+      ...latestFyp.map(item => ({ ...item, activityType: 'fyp' })),
+      ...latestCoding.map(item => ({ ...item, activityType: 'coding' })),
+      ...latestResources.map(item => ({ ...item, activityType: 'resource' }))
     ];
 
     // Sort by createdAt descending and keep top 10

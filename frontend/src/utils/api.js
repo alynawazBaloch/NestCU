@@ -99,7 +99,7 @@ const resolveMediaUrl = (url) => {
 
 const api = axios.create({
   baseURL: API_URL,
-  timeout: 60000,
+  timeout: 25000,
   headers: {
     'Content-Type': 'application/json',
   },
@@ -180,7 +180,7 @@ api.interceptors.response.use(
     const requestUrl = originalRequest.url || '';
     const isAuthEndpoint = AUTH_ENDPOINTS.some((endpoint) => requestUrl.includes(endpoint));
 
-    // Automatic cold-start retry for network errors, timeouts, and Render 502/503/504 wake-up responses
+    // Fast single retry for transient wakeup/network issues on standard requests (never retry multipart uploads blindly)
     const status = error.response?.status;
     const isTransientWakeupError =
       !error.response ||
@@ -188,12 +188,15 @@ api.interceptors.response.use(
       status === 502 ||
       status === 503 ||
       status === 504;
+    const isFormDataRequest =
+      (typeof FormData !== 'undefined' && originalRequest.data instanceof FormData) ||
+      Array.isArray(originalRequest.data?._parts);
     const skipColdStartRetry = Boolean(originalRequest?.headers?.['X-Skip-Cold-Start-Retry']);
     const retryCount = originalRequest._coldStartRetryCount || 0;
 
-    if (isTransientWakeupError && !skipColdStartRetry && retryCount < 2 && originalRequest.url) {
+    if (isTransientWakeupError && !isFormDataRequest && !skipColdStartRetry && retryCount < 1 && originalRequest.url) {
       originalRequest._coldStartRetryCount = retryCount + 1;
-      await new Promise((resolve) => setTimeout(resolve, 3000));
+      await new Promise((resolve) => setTimeout(resolve, 1500));
       return api(originalRequest);
     }
 

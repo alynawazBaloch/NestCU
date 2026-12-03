@@ -74,7 +74,8 @@ exports.getTechItems = async (req, res, next) => {
 
     const techItems = await TechItem.find(filter)
       .populate('seller', 'name email avatarUrl phone communityRating')
-      .sort({ createdAt: -1 });
+      .sort({ createdAt: -1 })
+      .lean();
 
     const itemIds = techItems.map(t => t._id);
     const offerCounts = await Offer.aggregate([
@@ -87,11 +88,10 @@ exports.getTechItems = async (req, res, next) => {
       countMap[c._id.toString()] = c.count;
     });
 
-    const formattedItems = techItems.map(item => {
-      const doc = item.toObject();
-      doc.pendingOffersCount = countMap[item._id.toString()] || 0;
-      return doc;
-    });
+    const formattedItems = techItems.map(item => ({
+      ...item,
+      pendingOffersCount: countMap[item._id.toString()] || 0
+    }));
 
     res.status(200).json({ techItems: formattedItems });
   } catch (error) {
@@ -130,7 +130,15 @@ exports.createTechItem = async (req, res, next) => {
     // Validate structured specs
     let parsedSpecs = {};
     if (specs) {
-      parsedSpecs = typeof specs === 'string' ? JSON.parse(specs) : { ...specs };
+      if (typeof specs === 'string') {
+        try {
+          parsedSpecs = JSON.parse(specs);
+        } catch {
+          parsedSpecs = {};
+        }
+      } else {
+        parsedSpecs = { ...specs };
+      }
       
       if (parsedSpecs.ram !== undefined && parsedSpecs.ram !== null && parsedSpecs.ram !== '') {
         const ramNum = Number(parsedSpecs.ram);
@@ -158,7 +166,29 @@ exports.createTechItem = async (req, res, next) => {
       }
     }
 
-    let photoList = Array.isArray(photos) ? photos : [];
+    const collectPhotoUrls = (val) => {
+      if (!val) return [];
+      if (Array.isArray(val)) return val;
+      if (typeof val === 'string') {
+        const trimmed = val.trim();
+        if (!trimmed) return [];
+        if (trimmed.startsWith('[')) {
+          try {
+            const parsed = JSON.parse(trimmed);
+            return Array.isArray(parsed) ? parsed : [];
+          } catch {
+            return [];
+          }
+        }
+        return [trimmed];
+      }
+      return [];
+    };
+
+    const photoList = collectPhotoUrls(photos)
+      .map(u => (typeof u === 'string' ? u.trim() : ''))
+      .filter(u => /^https?:\/\//i.test(u));
+
     const filesToUpload = req.files && req.files.length > 0 ? req.files : (req.file ? [req.file] : []);
     if (filesToUpload.length > 0) {
       try {
@@ -175,14 +205,33 @@ exports.createTechItem = async (req, res, next) => {
     const isBundleListing = isBundle === 'true' || isBundle === true;
     let parsedBundleItems = [];
     if (isBundleListing && bundleItems) {
-      parsedBundleItems = Array.isArray(bundleItems) 
-        ? bundleItems 
-        : (typeof bundleItems === 'string' ? bundleItems.split(',').map(s => s.trim()).filter(Boolean) : []);
+      if (Array.isArray(bundleItems)) {
+        parsedBundleItems = bundleItems;
+      } else if (typeof bundleItems === 'string') {
+        const trimmed = bundleItems.trim();
+        if (trimmed.startsWith('[')) {
+          try {
+            const parsed = JSON.parse(trimmed);
+            if (Array.isArray(parsed)) parsedBundleItems = parsed;
+          } catch {
+            parsedBundleItems = [];
+          }
+        } else {
+          parsedBundleItems = trimmed.split(',').map(s => s.trim()).filter(Boolean);
+        }
+      }
     }
 
-    const parsedChecklist = typeof workingConditionChecklist === 'string' 
-      ? JSON.parse(workingConditionChecklist) 
-      : (workingConditionChecklist || {});
+    let parsedChecklist = {};
+    if (typeof workingConditionChecklist === 'string') {
+      try {
+        parsedChecklist = JSON.parse(workingConditionChecklist);
+      } catch {
+        parsedChecklist = {};
+      }
+    } else if (workingConditionChecklist && typeof workingConditionChecklist === 'object') {
+      parsedChecklist = workingConditionChecklist;
+    }
 
     const techItem = new TechItem({
       seller: req.user._id,

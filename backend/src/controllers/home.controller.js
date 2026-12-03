@@ -47,9 +47,6 @@ exports.getExploreFeed = async (req, res, next) => {
         : { createdAt: { $lt: cursorDate } }
       : {};
 
-    const startOfToday = new Date();
-    startOfToday.setHours(0, 0, 0, 0);
-
     const shouldInclude = (mod) => selectedModule === 'all' || selectedModule === mod;
 
     const queries = [];
@@ -57,10 +54,9 @@ exports.getExploreFeed = async (req, res, next) => {
     // Rides query
     if (shouldInclude('ride')) {
       const rideFilter = {
-        status: 'active',
-        isActive: true,
-        isDeleted: false,
-        date: { $gte: startOfToday },
+        status: { $in: ['active', 'open'] },
+        isActive: { $ne: false },
+        isDeleted: { $ne: true },
         ...cursorFilter
       };
       if (req.user && req.user._id) {
@@ -70,6 +66,7 @@ exports.getExploreFeed = async (req, res, next) => {
         Ride.find(rideFilter)
           .sort({ createdAt: -1, _id: -1 })
           .limit(limit + 1)
+          .lean()
           .then(rides => rides.map(r => {
             const fromAddr = (typeof r.from === 'object' ? (r.from?.address || r.from?.name) : r.from) || 'Origin';
             const toAddr = (typeof r.to === 'object' ? (r.to?.address || r.to?.name) : r.to) || 'Destination';
@@ -101,6 +98,7 @@ exports.getExploreFeed = async (req, res, next) => {
         Hostel.find(hostelFilter)
           .sort({ createdAt: -1, _id: -1 })
           .limit(limit + 1)
+          .lean()
           .then(hostels => hostels.map(h => ({
             type: 'hostel',
             id: h._id,
@@ -127,6 +125,7 @@ exports.getExploreFeed = async (req, res, next) => {
         Book.find(bookFilter)
           .sort({ createdAt: -1, _id: -1 })
           .limit(limit + 1)
+          .lean()
           .then(books => books.map(b => {
             const author = b.author || '';
             const tag = b.courseCode || b.condition || '';
@@ -158,6 +157,7 @@ exports.getExploreFeed = async (req, res, next) => {
         TechItem.find(techFilter)
           .sort({ createdAt: -1, _id: -1 })
           .limit(limit + 1)
+          .lean()
           .then(tech => tech.map(t => ({
             type: 'tech',
             id: t._id,
@@ -197,30 +197,34 @@ exports.getRecentListings = async (req, res, next) => {
       Book.find({ status: 'available' })
         .populate('seller', 'name avatarUrl')
         .sort({ createdAt: -1 })
-        .limit(4),
+        .limit(4)
+        .lean(),
       TechItem.find({ status: 'available' })
         .populate('seller', 'name avatarUrl')
         .sort({ createdAt: -1 })
-        .limit(4),
-      Ride.find({ status: 'active', isActive: true, isDeleted: false })
+        .limit(4)
+        .lean(),
+      Ride.find({ status: { $in: ['active', 'open'] }, isActive: { $ne: false }, isDeleted: { $ne: true } })
         .populate('driver', 'name avatarUrl')
         .sort({ createdAt: -1 })
-        .limit(4),
-      Hostel.find({ status: 'approved', isActive: true, isDeleted: false })
+        .limit(4)
+        .lean(),
+      Hostel.find({ status: 'approved', isActive: { $ne: false }, isDeleted: { $ne: true } })
         .populate('owner', 'name avatarUrl')
         .sort({ createdAt: -1 })
         .limit(4)
+        .lean()
     ]);
 
     const listings = [
       ...books.map(b => ({
-        ...b.toObject(),
+        ...b,
         type: 'book',
         tag: 'Book',
         imageUrl: b.coverPhoto || null
       })),
       ...tech.map(t => ({
-        ...t.toObject(),
+        ...t,
         type: 'tech',
         tag: 'Tech',
         title: t.name,
@@ -230,25 +234,25 @@ exports.getRecentListings = async (req, res, next) => {
         const fromAddr = (typeof r.from === 'object' ? (r.from?.address || r.from?.name) : r.from) || 'Campus';
         const toAddr = (typeof r.to === 'object' ? (r.to?.address || r.to?.name) : r.to) || 'Destination';
         return {
-          ...r.toObject(),
+          ...r,
           type: 'ride',
           tag: 'Ride',
           title: `${fromAddr} ➔ ${toAddr}`,
           subtitle: `${r.time || ''} · ${r.seatsAvailable || r.seats || 1} seats available`,
           location: `${fromAddr} to ${toAddr}`,
           price: r.fare,
-          imageUrl: 'https://images.unsplash.com/photo-1544620347-c4fd4a3d5957?w=800&q=80'
+          imageUrl: null
         };
       }),
       ...hostels.map(h => ({
-        ...h.toObject(),
+        ...h,
         type: 'hostel',
         tag: 'Hostel',
         title: h.name,
         subtitle: `${h.distanceFromCUI || 1} km from campus · ${h.genderPolicy ? h.genderPolicy.charAt(0).toUpperCase() + h.genderPolicy.slice(1) : 'Mixed'}`,
         location: h.address || 'Near CUI Attock',
         price: h.pricePerMonth,
-        imageUrl: Array.isArray(h.photos) && h.photos.length > 0 ? h.photos[0] : 'https://images.unsplash.com/photo-1555854877-bab0e564b8d5?w=800&q=80'
+        imageUrl: Array.isArray(h.photos) && h.photos.length > 0 ? h.photos[0] : null
       }))
     ].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
 
@@ -269,34 +273,34 @@ exports.searchAll = async (req, res, next) => {
 
     const [rides, hostels, books, tech] = await Promise.all([
       Ride.find({
-        status: 'active',
-        isActive: true,
-        isDeleted: false,
+        status: { $in: ['active', 'open'] },
+        isActive: { $ne: false },
+        isDeleted: { $ne: true },
         $or: [
           { 'from.name': regex },
           { 'from.address': regex },
           { 'to.name': regex },
           { 'to.address': regex }
         ]
-      }).populate('driver', 'name avatarUrl').limit(2),
+      }).populate('driver', 'name avatarUrl').limit(2).lean(),
       Hostel.find({
         status: 'approved',
         isActive: true,
         isDeleted: false,
         $or: [{ name: regex }, { address: regex }]
-      }).populate('owner', 'name avatarUrl').limit(2),
+      }).populate('owner', 'name avatarUrl').limit(2).lean(),
       Book.find({
         status: 'available',
         isActive: true,
         isDeleted: false,
         $or: [{ title: regex }, { author: regex }]
-      }).populate('seller', 'name avatarUrl').limit(2),
+      }).populate('seller', 'name avatarUrl').limit(2).lean(),
       TechItem.find({
         status: 'available',
         isActive: true,
         isDeleted: false,
         $or: [{ name: regex }, { description: regex }]
-      }).populate('seller', 'name avatarUrl').limit(2)
+      }).populate('seller', 'name avatarUrl').limit(2).lean()
     ]);
 
     res.status(200).json({ rides, hostels, books, tech });
