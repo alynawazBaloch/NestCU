@@ -2,7 +2,7 @@ export default {
   expo: {
     name: "NestCU",
     slug: "nestcu",
-    version: "1.0.8",
+    version: "1.0.9",
     orientation: "portrait",
     icon: "./assets/icon.png",
     scheme: "nestcu",
@@ -21,18 +21,19 @@ export default {
     },
     android: {
       package: "com.nestcu.app",
-      versionCode: 9,
+      versionCode: 10,
       googleServicesFile: "./google-services.json",
       softwareKeyboardLayoutMode: "resize",
       permissions: [
-        "POST_NOTIFICATIONS",
-        "ACCESS_COARSE_LOCATION",
-        "ACCESS_FINE_LOCATION",
-        "CAMERA",
-        "RECORD_AUDIO",
-        "READ_MEDIA_IMAGES",
-        "READ_EXTERNAL_STORAGE",
-        "WRITE_EXTERNAL_STORAGE"
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.READ_MEDIA_IMAGES",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE"
       ],
       adaptiveIcon: {
         backgroundColor: "#F5F4EF",
@@ -87,8 +88,8 @@ export default {
         "expo-build-properties",
         {
           android: {
-            enableProguardInReleaseBuilds: true,
-            enableShrinkResourcesInReleaseBuilds: true
+            enableProguardInReleaseBuilds: false,
+            enableShrinkResourcesInReleaseBuilds: false
           }
         }
       ]
