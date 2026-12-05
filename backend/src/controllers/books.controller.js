@@ -482,9 +482,18 @@ exports.proposeExchange = async (req, res, next) => {
         context: {
           module: 'book',
           refId: targetBook._id
-        }
+        },
+        contextType: 'book',
+        contextTitle: targetBook.title || 'Book Exchange',
+        requestStatus: 'active',
+        requestedBy: null,
       });
       await conversation.save();
+    } else if (conversation.requestStatus !== 'active') {
+      conversation.requestStatus = 'active';
+      conversation.requestedBy = null;
+      conversation.contextType = 'book';
+      conversation.contextTitle = targetBook.title || conversation.contextTitle;
     }
 
     const proposalBody = [

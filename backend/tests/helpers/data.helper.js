@@ -20,6 +20,9 @@ const Review = require('../../src/models/Review');
 const BannedEmail = require('../../src/models/BannedEmail');
 const Notification = require('../../src/models/Notification');
 const RefreshToken = require('../../src/models/RefreshToken');
+const FriendRequest = require('../../src/models/FriendRequest');
+const Conversation = require('../../src/models/Conversation');
+const Message = require('../../src/models/Message');
 
 const connectDB = async () => {
   if (mongoose.connection.readyState === 0) {
@@ -69,7 +72,10 @@ const clearDatabase = async () => {
     Review.collection.deleteMany({}),
     BannedEmail.collection.deleteMany({}),
     Notification.collection.deleteMany({}),
-    RefreshToken.collection.deleteMany({})
+    RefreshToken.collection.deleteMany({}),
+    FriendRequest.collection.deleteMany({}),
+    Conversation.collection.deleteMany({}),
+    Message.collection.deleteMany({})
   ]);
 };
 

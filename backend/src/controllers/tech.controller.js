@@ -504,12 +504,21 @@ exports.createOffer = async (req, res, next) => {
           module: 'tech',
           refId: techItem._id
         },
+        contextType: 'tech',
+        contextTitle: techItem.name || techItem.title || 'Tech Offer',
+        requestStatus: 'active',
+        requestedBy: null,
         unreadCounts: {
           [req.user._id.toString()]: 0,
           [techItem.seller.toString()]: 0
         }
       });
       await conversation.save();
+    } else if (conversation.requestStatus !== 'active') {
+      conversation.requestStatus = 'active';
+      conversation.requestedBy = null;
+      conversation.contextType = 'tech';
+      conversation.contextTitle = techItem.name || techItem.title || conversation.contextTitle;
     }
 
     const offerText = `💰 Offer: PKR ${parsedAmount.toLocaleString()}${message ? ` - "${message.trim()}"` : ''}`;

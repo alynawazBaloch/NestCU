@@ -549,6 +549,8 @@ export default function RideDetailScreen({ route, navigation }) {
 
       const res = await api.post('/conversations', {
         recipientId: targetId,
+        contextType: 'ride',
+        contextTitle: subject,
         context: {
           module: 'ride',
           refId: ride._id,
@@ -560,6 +562,7 @@ export default function RideDetailScreen({ route, navigation }) {
       if (conv) {
         navigation.navigate('Chat', {
           conversationId: conv._id,
+          conversation: conv,
           recipientId: targetId,
           recipientName: targetName,
           context: {

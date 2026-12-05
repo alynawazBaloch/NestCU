@@ -1,13 +1,16 @@
 const express = require('express');
 const router = express.Router();
+const mongoose = require('mongoose');
 const { protect } = require('../middleware/auth.middleware');
 const upload = require('../middleware/upload.middleware');
 const Conversation = require('../models/Conversation');
 const Message = require('../models/Message');
 const User = require('../models/User');
-const { emitToRoom, isUserOnline, isUserInRoom } = require('../services/socket.service');
+const { emitToRoom, emitToUser, isUserOnline, isUserInRoom } = require('../services/socket.service');
 const { sendPush, createAppNotification } = require('../services/push.service');
 const { uploadImageBuffer } = require('../services/cloudinary.service');
+
+const PART_FIELDS = 'name rollNumber email avatarUrl department yearOfStudy';
 
 const chatAttachmentUpload = upload.fields([
   { name: 'attachment', maxCount: 1 },
@@ -15,44 +18,289 @@ const chatAttachmentUpload = upload.fields([
   { name: 'photo', maxCount: 1 },
 ]);
 
-// GET /api/conversations - list all conversations for user
+const groupIconUpload = upload.fields([
+  { name: 'groupAvatar', maxCount: 1 },
+  { name: 'avatar', maxCount: 1 },
+  { name: 'icon', maxCount: 1 },
+]);
+
+const extractRollNumber = (u) => {
+  if (!u || typeof u !== 'object') return '';
+  if (u.rollNumber) return String(u.rollNumber).toUpperCase();
+  if (u.email) return String(u.email).split('@')[0].trim().toUpperCase();
+  return '';
+};
+
+const enrichConversationUsers = (conv) => {
+  if (!conv) return conv;
+  const plain = typeof conv.toObject === 'function' ? conv.toObject() : { ...conv };
+  if (Array.isArray(plain.participants)) {
+    plain.participants = plain.participants.map((p) =>
+      p && typeof p === 'object' ? { ...p, rollNumber: extractRollNumber(p) } : p
+    );
+  }
+  if (Array.isArray(plain.admins)) {
+    plain.admins = plain.admins.map((a) =>
+      a && typeof a === 'object' ? { ...a, rollNumber: extractRollNumber(a) } : a
+    );
+  }
+  if (plain.createdBy && typeof plain.createdBy === 'object') {
+    plain.createdBy = { ...plain.createdBy, rollNumber: extractRollNumber(plain.createdBy) };
+  }
+  if (plain.lastMessage?.sender && typeof plain.lastMessage.sender === 'object') {
+    plain.lastMessage.sender = {
+      ...plain.lastMessage.sender,
+      rollNumber: extractRollNumber(plain.lastMessage.sender),
+    };
+  }
+  return plain;
+};
+
+const isGroupAdmin = (conversation, userId) => {
+  const uid = userId.toString();
+  const inAdmins = (conversation.admins || []).some((a) => (a?._id || a).toString() === uid);
+  const isCreator =
+    conversation.createdBy && (conversation.createdBy?._id || conversation.createdBy).toString() === uid;
+  return inAdmins || isCreator;
+};
+
+const populateConversation = (id) =>
+  Conversation.findById(id)
+    .populate('participants', PART_FIELDS)
+    .populate('admins', 'name rollNumber avatarUrl')
+    .populate('createdBy', 'name rollNumber avatarUrl')
+    .populate('lastMessage.sender', 'name rollNumber');
+
+const parseMemberIds = (raw) => {
+  let list = [];
+  if (Array.isArray(raw)) {
+    list = raw;
+  } else if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) list = parsed;
+      } catch {
+        list = [];
+      }
+    } else if (trimmed) {
+      list = trimmed.split(',').map((s) => s.trim()).filter(Boolean);
+    }
+  }
+  return [...new Set(list.map((id) => (id?._id || id || '').toString()).filter((id) => mongoose.isValidObjectId(id)))];
+};
+
+const emitGroupSystemMessage = async (conversation, actorUser, text) => {
+  const sysMsg = new Message({
+    conversation: conversation._id,
+    sender: actorUser._id,
+    type: 'system',
+    text,
+    deliveredTo: conversation.participants.filter((p) => p.toString() !== actorUser._id.toString()),
+    readBy: [actorUser._id],
+  });
+  await sysMsg.save();
+
+  conversation.lastMessage = {
+    text,
+    sender: actorUser._id,
+    createdAt: sysMsg.createdAt,
+  };
+  await conversation.save();
+
+  const populatedSys = await Message.findById(sysMsg._id).populate('sender', PART_FIELDS).lean();
+  if (populatedSys?.sender) {
+    populatedSys.sender.rollNumber = extractRollNumber(populatedSys.sender);
+  }
+  emitToRoom(`conversation:${conversation._id}`, 'message:new', populatedSys);
+  for (const pid of conversation.participants) {
+    const pidStr = pid.toString();
+    if (!isUserInRoom(`conversation:${conversation._id}`, pidStr)) {
+      emitToUser(pidStr, 'message:new', populatedSys);
+    }
+  }
+  return populatedSys;
+};
+
+// GET /api/conversations - list all direct & group conversations for user
 router.get('/', protect, async (req, res, next) => {
   try {
+    const meStr = req.user._id.toString();
     const conversations = await Conversation.find({
-      participants: req.user._id
+      participants: req.user._id,
     })
-      .populate('participants', 'name email avatarUrl department yearOfStudy')
+      .populate('participants', PART_FIELDS)
+      .populate('admins', 'name rollNumber avatarUrl')
+      .populate('createdBy', 'name rollNumber avatarUrl')
+      .populate('lastMessage.sender', 'name rollNumber')
       .sort({ updatedAt: -1 })
       .lean();
 
-    res.status(200).json({ conversations });
+    const visibleConversations = conversations
+      .filter((c) => !(c.requestStatus === 'declined' && (!c.requestedBy || c.requestedBy.toString() !== meStr)))
+      .map(enrichConversationUsers);
+
+    res.status(200).json({ conversations: visibleConversations });
   } catch (err) {
     next(err);
   }
 });
 
-// POST /api/conversations - start/retrieve conversation (Idempotent)
+// POST /api/conversations/groups - Create WhatsApp-style Group Chat (unlimited members)
+router.post('/groups', protect, groupIconUpload, async (req, res, next) => {
+  try {
+    const { groupName, groupDescription, memberIds, groupAvatar, onlyAdminsCanMessage, onlyAdminsCanEditInfo, onlyAdminsCanAddMembers } = req.body;
+    const cleanName = typeof groupName === 'string' ? groupName.trim() : '';
+    if (!cleanName || cleanName.length > 80) {
+      return res.status(400).json({ error: 'Group name is required (max 80 characters).' });
+    }
+
+    const meStr = req.user._id.toString();
+    const parsedIds = parseMemberIds(memberIds).filter((id) => id !== meStr);
+    if (parsedIds.length === 0) {
+      return res.status(400).json({ error: 'Please select at least 1 other student for the group.' });
+    }
+
+    const validMembers = await User.find({
+      _id: { $in: parsedIds },
+      status: 'active',
+    }).select('_id name');
+
+    if (validMembers.length === 0) {
+      return res.status(400).json({ error: 'No valid active members selected.' });
+    }
+
+    const participantIds = [req.user._id, ...validMembers.map((m) => m._id)];
+
+    const uploadedFile =
+      req.file ||
+      req.files?.groupAvatar?.[0] ||
+      req.files?.avatar?.[0] ||
+      req.files?.icon?.[0] ||
+      null;
+
+    let avatarUrl = typeof groupAvatar === 'string' && /^https?:\/\//i.test(groupAvatar.trim())
+      ? groupAvatar.trim()
+      : '';
+
+    if (uploadedFile && uploadedFile.buffer) {
+      try {
+        avatarUrl = await uploadImageBuffer(uploadedFile.buffer, {
+          folder: 'nestcu/groups',
+          resource_type: 'image',
+        });
+      } catch (uploadErr) {
+        console.error('Group icon upload error:', uploadErr);
+        return res.status(502).json({ error: 'Group icon upload failed, please try again.' });
+      }
+    }
+
+    const toBool = (v, fallback) => {
+      if (v === undefined || v === null) return fallback;
+      return v === true || v === 'true';
+    };
+
+    const unreadMap = { [meStr]: 0 };
+    for (const m of validMembers) {
+      unreadMap[m._id.toString()] = 1;
+    }
+
+    const conversation = new Conversation({
+      isGroup: true,
+      groupName: cleanName,
+      groupDescription: typeof groupDescription === 'string' ? groupDescription.trim().slice(0, 300) : '',
+      groupAvatar: avatarUrl,
+      createdBy: req.user._id,
+      admins: [req.user._id],
+      participants: participantIds,
+      unreadCounts: unreadMap,
+      groupSettings: {
+        onlyAdminsCanMessage: toBool(onlyAdminsCanMessage, false),
+        onlyAdminsCanEditInfo: toBool(onlyAdminsCanEditInfo, true),
+        onlyAdminsCanAddMembers: toBool(onlyAdminsCanAddMembers, false),
+      },
+    });
+
+    await conversation.save();
+
+    const sysMsg = await emitGroupSystemMessage(
+      conversation,
+      req.user,
+      `${req.user.name || 'Admin'} created group "${cleanName}"`
+    );
+
+    const populated = enrichConversationUsers(await populateConversation(conversation._id));
+
+    const otherMemberIds = validMembers.map((m) => m._id.toString());
+    for (const pid of otherMemberIds) {
+      emitToUser(pid, 'conversation:new', { conversation: populated });
+    }
+
+    await sendPush(
+      otherMemberIds,
+      {
+        title: cleanName,
+        body: `${req.user.name || 'A student'} added you to "${cleanName}"`,
+        data: {
+          conversationId: conversation._id.toString(),
+          type: 'chat',
+          module: 'messages',
+          isGroup: true,
+        },
+        channelId: 'messages',
+      },
+      'newMessages'
+    );
+
+    res.status(201).json({ conversation: populated, systemMessage: sysMsg });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/conversations - start/retrieve 1-on-1 conversation (Idempotent) with Friend/Work vs Message Request rules
 router.post('/', protect, async (req, res, next) => {
   try {
-    const { recipientId, participantId, context } = req.body;
+    const { recipientId, participantId, context, contextType, contextTitle } = req.body;
     const targetUserId = recipientId || participantId;
 
     if (!targetUserId) {
       return res.status(400).json({ error: 'Recipient / Participant ID is required.' });
     }
 
+    if (!mongoose.isValidObjectId(targetUserId)) {
+      return res.status(400).json({ error: 'Invalid recipient ID.' });
+    }
+
     if (targetUserId.toString() === req.user._id.toString()) {
       return res.status(400).json({ error: 'Cannot start a conversation with yourself.' });
     }
 
-    // Check if target user exists
-    const targetUser = await User.findById(targetUserId);
+    const [senderUser, targetUser] = await Promise.all([
+      User.findById(req.user._id).select('friends'),
+      User.findById(targetUserId).select('friends status'),
+    ]);
     if (!targetUser) {
       return res.status(404).json({ error: 'Recipient student not found.' });
     }
 
-    let query = {
-      participants: { $all: [req.user._id, targetUserId], $size: 2 }
+    const workModules = new Set(['ride', 'hostel', 'book', 'tech']);
+    const rawContextType = contextType || context?.module || 'general';
+    const resolvedContextType = workModules.has(rawContextType) ? rawContextType : 'general';
+    const resolvedContextTitle =
+      typeof contextTitle === 'string' && contextTitle.trim()
+        ? contextTitle.trim().slice(0, 120)
+        : (typeof context?.subject === 'string' ? context.subject.trim().slice(0, 120) : '');
+    const isWorkInquiry = workModules.has(resolvedContextType);
+
+    const areFriends =
+      Boolean(senderUser?.friends?.some((f) => f.toString() === targetUserId.toString())) ||
+      Boolean(targetUser?.friends?.some((f) => f.toString() === req.user._id.toString()));
+
+    const query = {
+      isGroup: { $ne: true },
+      participants: { $all: [req.user._id, targetUserId], $size: 2 },
     };
 
     if (context && context.module && context.refId) {
@@ -62,34 +310,501 @@ router.post('/', protect, async (req, res, next) => {
       query['context.module'] = null;
     }
 
-    let conversation = await Conversation.findOne(query)
-      .populate('participants', 'name email avatarUrl department yearOfStudy');
+    const existingConversation = await Conversation.findOne(query)
+      .populate('participants', PART_FIELDS);
 
-    if (conversation) {
-      return res.status(200).json({ conversation });
+    if (existingConversation) {
+      let dirty = false;
+      if ((isWorkInquiry || areFriends) && existingConversation.requestStatus !== 'active') {
+        existingConversation.requestStatus = 'active';
+        existingConversation.requestedBy = null;
+        dirty = true;
+      } else if (!isWorkInquiry && !areFriends && existingConversation.requestStatus === 'declined') {
+        existingConversation.requestStatus = 'pending';
+        existingConversation.requestedBy = req.user._id;
+        dirty = true;
+      }
+      if (isWorkInquiry && existingConversation.contextType === 'general') {
+        existingConversation.contextType = resolvedContextType;
+        if (resolvedContextTitle) existingConversation.contextTitle = resolvedContextTitle;
+        dirty = true;
+      }
+      if (dirty) {
+        await existingConversation.save();
+      }
+      return res.status(200).json({ conversation: enrichConversationUsers(existingConversation) });
     }
 
-    conversation = new Conversation({
+    const shouldAutoActivate = isWorkInquiry || areFriends;
+    const conversation = new Conversation({
+      isGroup: false,
       participants: [req.user._id, targetUserId],
-      context: context && context.module && context.refId ? {
-        module: context.module,
-        refId: context.refId
-      } : {
-        module: null,
-        refId: null
-      },
+      context: context && context.module && context.refId
+        ? { module: context.module, refId: context.refId }
+        : { module: null, refId: null },
+      contextType: resolvedContextType,
+      contextTitle: resolvedContextTitle,
+      requestStatus: shouldAutoActivate ? 'active' : 'pending',
+      requestedBy: shouldAutoActivate ? null : req.user._id,
       unreadCounts: {
         [req.user._id.toString()]: 0,
-        [targetUserId.toString()]: 0
-      }
+        [targetUserId.toString()]: 0,
+      },
     });
 
     await conversation.save();
 
     const populatedConversation = await Conversation.findById(conversation._id)
-      .populate('participants', 'name email avatarUrl department yearOfStudy');
+      .populate('participants', PART_FIELDS);
 
-    res.status(201).json({ conversation: populatedConversation });
+    res.status(201).json({ conversation: enrichConversationUsers(populatedConversation) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/conversations/:id/accept-request - Approve an incoming Message Request
+router.post('/:id/accept-request', protect, async (req, res, next) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(404).json({ error: 'Conversation not found.' });
+    }
+    const conversation = await Conversation.findById(req.params.id);
+    if (!conversation) {
+      return res.status(404).json({ error: 'Conversation not found.' });
+    }
+
+    const meStr = req.user._id.toString();
+    const isPart = conversation.participants.some((p) => p.toString() === meStr);
+    if (!isPart) {
+      return res.status(403).json({ error: 'You are not authorized to accept this request.' });
+    }
+
+    if (conversation.requestedBy && conversation.requestedBy.toString() === meStr) {
+      return res.status(403).json({ error: 'Only the recipient can accept this message request.' });
+    }
+
+    conversation.requestStatus = 'active';
+    conversation.requestedBy = null;
+    await conversation.save();
+
+    const populated = enrichConversationUsers(await populateConversation(conversation._id));
+    for (const p of populated.participants) {
+      emitToUser((p._id || p).toString(), 'conversation:request_accepted', {
+        conversationId: conversation._id.toString(),
+        conversation: populated,
+      });
+    }
+    emitToRoom(`conversation:${conversation._id}`, 'conversation:request_accepted', {
+      conversationId: conversation._id.toString(),
+      conversation: populated,
+    });
+
+    res.status(200).json({ conversation: populated, message: 'Message request accepted.' });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/conversations/:id/decline-request - Decline an incoming Message Request
+router.post('/:id/decline-request', protect, async (req, res, next) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(404).json({ error: 'Conversation not found.' });
+    }
+    const conversation = await Conversation.findById(req.params.id);
+    if (!conversation) {
+      return res.status(404).json({ error: 'Conversation not found.' });
+    }
+
+    const meStr = req.user._id.toString();
+    const isPart = conversation.participants.some((p) => p.toString() === meStr);
+    if (!isPart) {
+      return res.status(403).json({ error: 'You are not authorized to decline this request.' });
+    }
+    if (conversation.requestedBy && conversation.requestedBy.toString() === meStr) {
+      return res.status(403).json({ error: 'Only the recipient can decline this message request.' });
+    }
+
+    conversation.requestStatus = 'declined';
+    await conversation.save();
+
+    for (const pid of conversation.participants) {
+      emitToUser(pid.toString(), 'conversation:request_declined', {
+        conversationId: conversation._id.toString(),
+      });
+    }
+
+    res.status(200).json({ message: 'Message request declined.', conversationId: conversation._id });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/conversations/:id - full conversation / group details
+router.get('/:id', protect, async (req, res, next) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(404).json({ error: 'Conversation not found.' });
+    }
+    const conversation = await populateConversation(req.params.id);
+    if (!conversation) {
+      return res.status(404).json({ error: 'Conversation not found.' });
+    }
+    const isPart = (conversation.participants || []).some(
+      (p) => (p?._id || p).toString() === req.user._id.toString()
+    );
+    if (!isPart) {
+      return res.status(403).json({ error: 'You are not authorized to view this conversation.' });
+    }
+    res.status(200).json({ conversation: enrichConversationUsers(conversation) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// PATCH /api/conversations/:id/group - Edit group info / settings
+router.patch('/:id/group', protect, groupIconUpload, async (req, res, next) => {
+  try {
+    const conversation = await Conversation.findById(req.params.id);
+    if (!conversation) {
+      return res.status(404).json({ error: 'Conversation not found.' });
+    }
+    if (!conversation.isGroup) {
+      return res.status(400).json({ error: 'This is not a group conversation.' });
+    }
+    const meStr = req.user._id.toString();
+    const isPart = conversation.participants.some((p) => p.toString() === meStr);
+    if (!isPart) {
+      return res.status(403).json({ error: 'You are not a member of this group.' });
+    }
+
+    const admin = isGroupAdmin(conversation, req.user._id);
+    const {
+      groupName,
+      groupDescription,
+      groupAvatar,
+      onlyAdminsCanMessage,
+      onlyAdminsCanEditInfo,
+      onlyAdminsCanAddMembers,
+      groupSettings,
+    } = req.body;
+
+    const incomingSettings =
+      typeof groupSettings === 'string'
+        ? (() => { try { return JSON.parse(groupSettings); } catch { return {}; } })()
+        : (groupSettings && typeof groupSettings === 'object' ? groupSettings : {});
+
+    const nextOnlyAdminsMsg =
+      onlyAdminsCanMessage !== undefined ? onlyAdminsCanMessage : incomingSettings.onlyAdminsCanMessage;
+    const nextOnlyAdminsEdit =
+      onlyAdminsCanEditInfo !== undefined ? onlyAdminsCanEditInfo : incomingSettings.onlyAdminsCanEditInfo;
+    const nextOnlyAdminsAdd =
+      onlyAdminsCanAddMembers !== undefined ? onlyAdminsCanAddMembers : incomingSettings.onlyAdminsCanAddMembers;
+
+    const wantsSettingsChange =
+      nextOnlyAdminsMsg !== undefined ||
+      nextOnlyAdminsEdit !== undefined ||
+      nextOnlyAdminsAdd !== undefined;
+
+    if (wantsSettingsChange && !admin) {
+      return res.status(403).json({ error: 'Only group admins can change group settings.' });
+    }
+
+    const uploadedFile =
+      req.file ||
+      req.files?.groupAvatar?.[0] ||
+      req.files?.avatar?.[0] ||
+      req.files?.icon?.[0] ||
+      null;
+
+    const wantsInfoChange =
+      groupName !== undefined ||
+      groupDescription !== undefined ||
+      groupAvatar !== undefined ||
+      Boolean(uploadedFile);
+
+    if (wantsInfoChange && conversation.groupSettings?.onlyAdminsCanEditInfo !== false && !admin) {
+      return res.status(403).json({ error: 'Only group admins can edit group info.' });
+    }
+
+    const changes = [];
+    if (groupName !== undefined) {
+      const trimmed = typeof groupName === 'string' ? groupName.trim() : '';
+      if (!trimmed || trimmed.length > 80) {
+        return res.status(400).json({ error: 'Group name must be between 1 and 80 characters.' });
+      }
+      if (trimmed !== conversation.groupName) {
+        conversation.groupName = trimmed;
+        changes.push(`changed the group name to "${trimmed}"`);
+      }
+    }
+
+    if (groupDescription !== undefined) {
+      const trimmedDesc = typeof groupDescription === 'string' ? groupDescription.trim().slice(0, 300) : '';
+      if (trimmedDesc !== conversation.groupDescription) {
+        conversation.groupDescription = trimmedDesc;
+        changes.push('updated the group description');
+      }
+    }
+
+    if (uploadedFile && uploadedFile.buffer) {
+      try {
+        conversation.groupAvatar = await uploadImageBuffer(uploadedFile.buffer, {
+          folder: 'nestcu/groups',
+          resource_type: 'image',
+        });
+        changes.push('updated the group icon');
+      } catch (uploadErr) {
+        return res.status(502).json({ error: 'Group icon upload failed, please try again.' });
+      }
+    } else if (typeof groupAvatar === 'string') {
+      conversation.groupAvatar = groupAvatar.trim();
+      changes.push('updated the group icon');
+    }
+
+    const toBool = (v) => v === true || v === 'true';
+    if (!conversation.groupSettings) conversation.groupSettings = {};
+    if (nextOnlyAdminsMsg !== undefined) {
+      const val = toBool(nextOnlyAdminsMsg);
+      conversation.groupSettings.onlyAdminsCanMessage = val;
+      changes.push(
+        val
+          ? 'changed settings so only admins can send messages'
+          : 'changed settings so all participants can send messages'
+      );
+    }
+    if (nextOnlyAdminsEdit !== undefined) {
+      conversation.groupSettings.onlyAdminsCanEditInfo = toBool(nextOnlyAdminsEdit);
+      if (changes.length === 0) changes.push('updated group info permissions');
+    }
+    if (nextOnlyAdminsAdd !== undefined) {
+      conversation.groupSettings.onlyAdminsCanAddMembers = toBool(nextOnlyAdminsAdd);
+      if (changes.length === 0) changes.push('updated add-member permissions');
+    }
+
+    await conversation.save();
+
+    if (changes.length > 0) {
+      await emitGroupSystemMessage(conversation, req.user, `${req.user.name || 'Admin'} ${changes[0]}`);
+    }
+
+    const updated = enrichConversationUsers(await populateConversation(conversation._id));
+    emitToRoom(`conversation:${conversation._id}`, 'group:updated', { conversation: updated });
+
+    res.status(200).json({ conversation: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/conversations/:id/members - Add one or multiple members
+router.post('/:id/members', protect, async (req, res, next) => {
+  try {
+    const conversation = await Conversation.findById(req.params.id);
+    if (!conversation) {
+      return res.status(404).json({ error: 'Conversation not found.' });
+    }
+    if (!conversation.isGroup) {
+      return res.status(400).json({ error: 'Cannot add members to a direct chat.' });
+    }
+    const meStr = req.user._id.toString();
+    const isPart = conversation.participants.some((p) => p.toString() === meStr);
+    if (!isPart) {
+      return res.status(403).json({ error: 'You are not a member of this group.' });
+    }
+    if (conversation.groupSettings?.onlyAdminsCanAddMembers && !isGroupAdmin(conversation, req.user._id)) {
+      return res.status(403).json({ error: 'Only group admins can add members.' });
+    }
+
+    const rawIds = req.body.memberIds || (req.body.memberId ? [req.body.memberId] : []);
+    const existingSet = new Set(conversation.participants.map((p) => p.toString()));
+    const incomingIds = parseMemberIds(rawIds).filter((id) => !existingSet.has(id));
+
+    if (incomingIds.length === 0) {
+      return res.status(400).json({ error: 'No new valid members provided.' });
+    }
+
+    const usersToAdd = await User.find({ _id: { $in: incomingIds }, status: 'active' }).select('_id name');
+    if (usersToAdd.length === 0) {
+      return res.status(400).json({ error: 'No active users found to add.' });
+    }
+
+    for (const u of usersToAdd) {
+      conversation.participants.push(u._id);
+      if (conversation.unreadCounts) {
+        conversation.unreadCounts.set(u._id.toString(), 1);
+      }
+    }
+    await conversation.save();
+
+    const addedNames = usersToAdd.map((u) => u.name).join(', ');
+    await emitGroupSystemMessage(conversation, req.user, `${req.user.name || 'A member'} added ${addedNames}`);
+
+    const updated = enrichConversationUsers(await populateConversation(conversation._id));
+    emitToRoom(`conversation:${conversation._id}`, 'group:updated', { conversation: updated });
+
+    const newIds = usersToAdd.map((u) => u._id.toString());
+    for (const pid of newIds) {
+      emitToUser(pid, 'conversation:new', { conversation: updated });
+    }
+
+    await sendPush(
+      newIds,
+      {
+        title: conversation.groupName || 'Group Chat',
+        body: `${req.user.name || 'A student'} added you to "${conversation.groupName || 'a group'}"`,
+        data: { conversationId: conversation._id.toString(), type: 'chat', module: 'messages', isGroup: true },
+        channelId: 'messages',
+      },
+      'newMessages'
+    );
+
+    res.status(200).json({ conversation: updated, addedCount: usersToAdd.length });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// DELETE /api/conversations/:id/members/:memberId - Remove member or leave group
+router.delete('/:id/members/:memberId', protect, async (req, res, next) => {
+  try {
+    const conversation = await Conversation.findById(req.params.id);
+    if (!conversation) {
+      return res.status(404).json({ error: 'Conversation not found.' });
+    }
+    if (!conversation.isGroup) {
+      return res.status(400).json({ error: 'Cannot remove members from a direct chat.' });
+    }
+
+    const meStr = req.user._id.toString();
+    const targetId = req.params.memberId;
+    if (!mongoose.isValidObjectId(targetId)) {
+      return res.status(400).json({ error: 'Invalid member ID.' });
+    }
+
+    const isPart = conversation.participants.some((p) => p.toString() === meStr);
+    if (!isPart) {
+      return res.status(403).json({ error: 'You are not a member of this group.' });
+    }
+
+    const targetIsPart = conversation.participants.some((p) => p.toString() === targetId);
+    if (!targetIsPart) {
+      return res.status(404).json({ error: 'Member not found in this group.' });
+    }
+
+    const isSelfLeaving = targetId === meStr;
+    if (!isSelfLeaving && !isGroupAdmin(conversation, req.user._id)) {
+      return res.status(403).json({ error: 'Only group admins can remove members.' });
+    }
+
+    if (!isSelfLeaving && conversation.createdBy && conversation.createdBy.toString() === targetId) {
+      return res.status(403).json({ error: 'Cannot remove the group creator.' });
+    }
+
+    const targetUser = await User.findById(targetId).select('name').lean();
+
+    conversation.participants = conversation.participants.filter((p) => p.toString() !== targetId);
+    conversation.admins = (conversation.admins || []).filter((a) => a.toString() !== targetId);
+
+    if (conversation.participants.length === 0) {
+      conversation.isDeleted = true;
+      conversation.isActive = false;
+      await conversation.save();
+      emitToUser(targetId, 'group:deleted', { conversationId: conversation._id.toString() });
+      return res.status(200).json({ message: 'You left the group and the empty group was deleted.', deleted: true });
+    }
+
+    // If last admin left, auto-promote the oldest remaining member
+    if (conversation.admins.length === 0) {
+      conversation.admins.push(conversation.participants[0]);
+    }
+
+    await conversation.save();
+
+    const sysText = isSelfLeaving
+      ? `${req.user.name || 'A member'} left the group`
+      : `${req.user.name || 'Admin'} removed ${targetUser?.name || 'a member'}`;
+    await emitGroupSystemMessage(conversation, req.user, sysText);
+
+    const updated = enrichConversationUsers(await populateConversation(conversation._id));
+    emitToRoom(`conversation:${conversation._id}`, 'group:updated', { conversation: updated });
+    emitToUser(targetId, 'group:removed', { conversationId: conversation._id.toString() });
+
+    res.status(200).json({ conversation: updated, message: sysText });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/conversations/:id/admins/:memberId - Promote member to Admin
+router.post('/:id/admins/:memberId', protect, async (req, res, next) => {
+  try {
+    const conversation = await Conversation.findById(req.params.id);
+    if (!conversation || !conversation.isGroup) {
+      return res.status(404).json({ error: 'Group not found.' });
+    }
+    if (!isGroupAdmin(conversation, req.user._id)) {
+      return res.status(403).json({ error: 'Only group admins can promote members.' });
+    }
+
+    const targetId = req.params.memberId;
+    if (!mongoose.isValidObjectId(targetId) || !conversation.participants.some((p) => p.toString() === targetId)) {
+      return res.status(404).json({ error: 'Member not found in this group.' });
+    }
+
+    const alreadyAdmin = (conversation.admins || []).some((a) => a.toString() === targetId);
+    if (!alreadyAdmin) {
+      conversation.admins.push(targetId);
+      await conversation.save();
+      const targetUser = await User.findById(targetId).select('name').lean();
+      await emitGroupSystemMessage(
+        conversation,
+        req.user,
+        `${req.user.name || 'Admin'} made ${targetUser?.name || 'a member'} an admin`
+      );
+    }
+
+    const updated = enrichConversationUsers(await populateConversation(conversation._id));
+    emitToRoom(`conversation:${conversation._id}`, 'group:updated', { conversation: updated });
+    res.status(200).json({ conversation: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// DELETE /api/conversations/:id/admins/:memberId - Dismiss Admin
+router.delete('/:id/admins/:memberId', protect, async (req, res, next) => {
+  try {
+    const conversation = await Conversation.findById(req.params.id);
+    if (!conversation || !conversation.isGroup) {
+      return res.status(404).json({ error: 'Group not found.' });
+    }
+    if (!isGroupAdmin(conversation, req.user._id)) {
+      return res.status(403).json({ error: 'Only group admins can dismiss admins.' });
+    }
+
+    const targetId = req.params.memberId;
+    if (conversation.createdBy && conversation.createdBy.toString() === targetId) {
+      return res.status(403).json({ error: 'Cannot dismiss the group creator as admin.' });
+    }
+
+    const targetUser = await User.findById(targetId).select('name').lean();
+    conversation.admins = (conversation.admins || []).filter((a) => a.toString() !== targetId);
+    if (conversation.admins.length === 0 && conversation.createdBy) {
+      conversation.admins.push(conversation.createdBy);
+    }
+    await conversation.save();
+
+    await emitGroupSystemMessage(
+      conversation,
+      req.user,
+      `${req.user.name || 'Admin'} dismissed ${targetUser?.name || 'a member'} as admin`
+    );
+
+    const updated = enrichConversationUsers(await populateConversation(conversation._id));
+    emitToRoom(`conversation:${conversation._id}`, 'group:updated', { conversation: updated });
+    res.status(200).json({ conversation: updated });
   } catch (err) {
     next(err);
   }
@@ -103,25 +818,30 @@ router.get('/:id/messages', protect, async (req, res, next) => {
       return res.status(404).json({ error: 'Conversation not found.' });
     }
 
-    // Must be a participant
-    if (!conversation.participants.map(id => id.toString()).includes(req.user._id.toString())) {
+    if (!conversation.participants.map((id) => id.toString()).includes(req.user._id.toString())) {
       return res.status(403).json({ error: 'You are not authorized to view this conversation.' });
     }
 
     const messages = await Message.find({ conversation: conversation._id })
-      .populate('sender', 'name email avatarUrl department yearOfStudy')
+      .populate('sender', PART_FIELDS)
       .sort({ createdAt: 1 })
       .lean();
+
+    for (const m of messages) {
+      if (m.sender && typeof m.sender === 'object') {
+        m.sender.rollNumber = extractRollNumber(m.sender);
+      }
+    }
 
     // Mark incoming undelivered messages as delivered when recipient fetches the thread
     const undeliveredIds = messages
       .filter(
-        m =>
+        (m) =>
           m.sender &&
           (m.sender._id || m.sender).toString() !== req.user._id.toString() &&
-          !(m.deliveredTo || []).some(id => id.toString() === req.user._id.toString())
+          !(m.deliveredTo || []).some((id) => id.toString() === req.user._id.toString())
       )
-      .map(m => m._id);
+      .map((m) => m._id);
 
     if (undeliveredIds.length > 0) {
       await Message.updateMany(
@@ -129,14 +849,14 @@ router.get('/:id/messages', protect, async (req, res, next) => {
         { $addToSet: { deliveredTo: req.user._id } }
       );
       for (const msg of messages) {
-        if (undeliveredIds.some(id => id.toString() === msg._id.toString())) {
+        if (undeliveredIds.some((id) => id.toString() === msg._id.toString())) {
           msg.deliveredTo = [...(msg.deliveredTo || []), req.user._id];
         }
       }
       emitToRoom(`conversation:${conversation._id}`, 'message:delivered', {
         conversationId: conversation._id.toString(),
-        messageIds: undeliveredIds.map(id => id.toString()),
-        userId: req.user._id.toString()
+        messageIds: undeliveredIds.map((id) => id.toString()),
+        userId: req.user._id.toString(),
       });
     }
 
@@ -146,7 +866,7 @@ router.get('/:id/messages', protect, async (req, res, next) => {
   }
 });
 
-// POST /api/conversations/:id/messages - send message (supports JSON attachment URL or multipart/form-data image)
+// POST /api/conversations/:id/messages - send message (1-on-1 or Group)
 router.post('/:id/messages', protect, chatAttachmentUpload, async (req, res, next) => {
   try {
     const conversation = await Conversation.findById(req.params.id);
@@ -154,9 +874,24 @@ router.post('/:id/messages', protect, chatAttachmentUpload, async (req, res, nex
       return res.status(404).json({ error: 'Conversation not found.' });
     }
 
-    // Must be a participant
-    if (!conversation.participants.map(id => id.toString()).includes(req.user._id.toString())) {
+    const meStr = req.user._id.toString();
+    if (!conversation.participants.map((id) => id.toString()).includes(meStr)) {
       return res.status(403).json({ error: 'You are not authorized to send messages in this conversation.' });
+    }
+
+    if (conversation.isGroup && conversation.groupSettings?.onlyAdminsCanMessage && !isGroupAdmin(conversation, req.user._id)) {
+      return res.status(403).json({ error: 'Only group admins can send messages in this group.' });
+    }
+
+    // For 1-on-1 Message Requests: block declined threads, auto-activate if recipient replies
+    if (!conversation.isGroup) {
+      if (conversation.requestStatus === 'declined') {
+        return res.status(403).json({ error: 'This message request was declined.' });
+      }
+      if (conversation.requestStatus === 'pending' && conversation.requestedBy && conversation.requestedBy.toString() !== meStr) {
+        conversation.requestStatus = 'active';
+        conversation.requestedBy = null;
+      }
     }
 
     const { text, attachment } = req.body;
@@ -172,7 +907,7 @@ router.post('/:id/messages', protect, chatAttachmentUpload, async (req, res, nex
       try {
         attachmentUrl = await uploadImageBuffer(uploadedFile.buffer, {
           folder: 'nestcu/chat',
-          resource_type: 'image'
+          resource_type: 'image',
         });
       } catch (uploadErr) {
         console.error('Chat image upload error:', uploadErr);
@@ -189,82 +924,135 @@ router.post('/:id/messages', protect, chatAttachmentUpload, async (req, res, nex
     }
     const snippetText = normalizedText || (attachmentUrl ? 'Sent a photo' : '');
 
-    const otherParticipantId = conversation.participants
-      .find(id => id.toString() !== req.user._id.toString())
-      ?.toString();
+    const otherParticipantIds = conversation.participants
+      .map((id) => id.toString())
+      .filter((id) => id !== meStr);
 
-    const recipientOnline = Boolean(otherParticipantId && isUserOnline(otherParticipantId));
+    const onlineParticipantIds = otherParticipantIds.filter((pid) => isUserOnline(pid));
 
     const message = new Message({
       conversation: conversation._id,
       sender: req.user._id,
+      type: !normalizedText && attachmentUrl ? 'image' : 'text',
       text: normalizedText,
       attachment: attachmentUrl || null,
-      deliveredTo: recipientOnline ? [otherParticipantId] : [],
-      readBy: [req.user._id]
+      deliveredTo: onlineParticipantIds,
+      readBy: [req.user._id],
     });
 
     await message.save();
 
-    // Update conversation lastMessage & unread count
     conversation.lastMessage = {
       text: snippetText,
       sender: req.user._id,
-      createdAt: message.createdAt
+      createdAt: message.createdAt,
     };
 
-    // Map unread counts
-    if (otherParticipantId) {
-      const currentUnread = conversation.unreadCounts.get(otherParticipantId) || 0;
-      conversation.unreadCounts.set(otherParticipantId, currentUnread + 1);
+    for (const pid of otherParticipantIds) {
+      const currentUnread = conversation.unreadCounts.get(pid) || 0;
+      conversation.unreadCounts.set(pid, currentUnread + 1);
     }
 
     await conversation.save();
 
     const populatedMessage = await Message.findById(message._id)
-      .populate('sender', 'name email avatarUrl department yearOfStudy');
+      .populate('sender', PART_FIELDS)
+      .lean();
+    if (populatedMessage?.sender) {
+      populatedMessage.sender.rollNumber = extractRollNumber(populatedMessage.sender);
+    }
 
-    // Broadcast message via Socket.io message:new
+    // Broadcast to room + directly to participants browsing MessagesHubScreen
     emitToRoom(`conversation:${conversation._id}`, 'message:new', populatedMessage);
+    for (const pid of otherParticipantIds) {
+      if (!isUserInRoom(`conversation:${conversation._id}`, pid)) {
+        emitToUser(pid, 'message:new', populatedMessage);
+      }
+    }
 
-    if (recipientOnline) {
+    for (const pid of onlineParticipantIds) {
       emitToRoom(`conversation:${conversation._id}`, 'message:delivered', {
         conversationId: conversation._id.toString(),
         messageIds: [message._id.toString()],
-        userId: otherParticipantId
+        userId: pid,
       });
     }
 
-    // Send in-app notification & background push notification if recipient isn't inside this active chat room
-    if (otherParticipantId) {
-      const previewBody = snippetText.length > 80 ? `${snippetText.slice(0, 77)}...` : snippetText;
+    const previewBody = snippetText.length > 80 ? `${snippetText.slice(0, 77)}...` : snippetText;
+    const senderName = req.user.name || 'Student';
+    const offlineOfRoomIds = otherParticipantIds.filter(
+      (pid) => !isUserInRoom(`conversation:${conversation._id}`, pid)
+    );
+
+    if (conversation.isGroup) {
+      const groupTitle = conversation.groupName || 'Group Message';
+      const groupBody = `${senderName}: ${previewBody}`;
+
+      await Promise.all(
+        otherParticipantIds.map((pid) =>
+          createAppNotification({
+            userId: pid,
+            type: 'new_message',
+            module: 'messages',
+            title: groupTitle,
+            body: groupBody,
+            refId: conversation._id,
+            actor: req.user._id,
+            data: { conversationId: conversation._id.toString(), type: 'chat', module: 'messages', isGroup: true },
+            preferenceKey: 'newMessages',
+            skipPush: true,
+          })
+        )
+      );
+
+      if (offlineOfRoomIds.length > 0) {
+        await sendPush(
+          offlineOfRoomIds,
+          {
+            title: groupTitle,
+            body: groupBody,
+            data: {
+              conversationId: conversation._id.toString(),
+              type: 'chat',
+              module: 'messages',
+              isGroup: true,
+              senderName,
+            },
+            channelId: 'messages',
+          },
+          'newMessages'
+        );
+      }
+    } else if (otherParticipantIds.length > 0) {
+      const otherParticipantId = otherParticipantIds[0];
+      const isPendingRequest = conversation.requestStatus === 'pending';
       await createAppNotification({
         userId: otherParticipantId,
         type: 'new_message',
         module: 'messages',
-        title: `${req.user.name || 'Student'}: 💬 New Message`,
+        title: isPendingRequest ? `Message Request from ${senderName}` : `${senderName}: 💬 New Message`,
         body: previewBody,
         refId: conversation._id,
         actor: req.user._id,
-        data: { conversationId: conversation._id.toString(), type: 'chat', module: 'messages' },
+        data: { conversationId: conversation._id.toString(), type: 'chat', module: 'messages', isRequest: isPendingRequest },
         preferenceKey: 'newMessages',
-        skipPush: true
+        skipPush: true,
       });
 
-      const recipientInActiveChat = isUserInRoom(`conversation:${conversation._id}`, otherParticipantId);
-      if (!recipientInActiveChat) {
+      if (offlineOfRoomIds.includes(otherParticipantId)) {
         await sendPush(
           [otherParticipantId],
           {
-            title: req.user.name || 'New Message',
+            title: isPendingRequest ? `Message Request · ${senderName}` : (senderName || 'New Message'),
             body: previewBody,
             data: {
               conversationId: conversation._id.toString(),
               type: 'chat',
               module: 'messages',
-              senderName: req.user.name || 'Student'
+              senderName,
+              isRequest: isPendingRequest,
             },
-            channelId: 'messages'
+            channelId: 'messages',
           },
           'newMessages'
         );
@@ -285,23 +1073,21 @@ router.put('/:id/read', protect, async (req, res, next) => {
       return res.status(404).json({ error: 'Conversation not found.' });
     }
 
-    if (!conversation.participants.map(id => id.toString()).includes(req.user._id.toString())) {
+    if (!conversation.participants.map((id) => id.toString()).includes(req.user._id.toString())) {
       return res.status(403).json({ error: 'You are not authorized to access this conversation.' });
     }
 
-    // Reset unread counts for current user
     conversation.unreadCounts.set(req.user._id.toString(), 0);
     await conversation.save();
 
     const unreadMessages = await Message.find({
       conversation: conversation._id,
       sender: { $ne: req.user._id },
-      readBy: { $ne: req.user._id }
+      readBy: { $ne: req.user._id },
     }).select('_id');
 
-    const unreadIds = unreadMessages.map(m => m._id.toString());
+    const unreadIds = unreadMessages.map((m) => m._id.toString());
 
-    // Mark messages as delivered & read
     await Message.updateMany(
       { conversation: conversation._id, sender: { $ne: req.user._id } },
       { $addToSet: { deliveredTo: req.user._id, readBy: req.user._id } }
@@ -311,7 +1097,7 @@ router.put('/:id/read', protect, async (req, res, next) => {
       conversationId: conversation._id.toString(),
       readByUserId: req.user._id.toString(),
       messageIds: unreadIds,
-      readAt: new Date()
+      readAt: new Date(),
     });
 
     res.status(200).json({ message: 'Conversation marked as read.' });
@@ -320,7 +1106,7 @@ router.put('/:id/read', protect, async (req, res, next) => {
   }
 });
 
-// DELETE /api/conversations/:id - soft delete
+// DELETE /api/conversations/:id - soft delete (creator-only for groups)
 router.delete('/:id', protect, async (req, res, next) => {
   try {
     const conversation = await Conversation.findById(req.params.id);
@@ -328,16 +1114,32 @@ router.delete('/:id', protect, async (req, res, next) => {
       return res.status(404).json({ error: 'Conversation not found.' });
     }
 
-    // Must be a participant
-    if (!conversation.participants.map(id => id.toString()).includes(req.user._id.toString())) {
+    const meStr = req.user._id.toString();
+    if (!conversation.participants.map((id) => id.toString()).includes(meStr)) {
       return res.status(403).json({ error: 'You are not authorized to delete this conversation.' });
+    }
+
+    if (conversation.isGroup && conversation.createdBy && conversation.createdBy.toString() !== meStr) {
+      return res.status(403).json({ error: 'Only the group creator can delete this group.' });
     }
 
     conversation.isDeleted = true;
     conversation.isActive = false;
     await conversation.save();
 
-    res.status(200).json({ message: 'Conversation deleted successfully.' });
+    if (conversation.isGroup) {
+      await Message.updateMany(
+        { conversation: conversation._id },
+        { $set: { isDeleted: true, isActive: false } }
+      );
+      emitToRoom(`conversation:${conversation._id}`, 'group:deleted', {
+        conversationId: conversation._id.toString(),
+      });
+    }
+
+    res.status(200).json({
+      message: conversation.isGroup ? 'Group deleted successfully.' : 'Conversation deleted successfully.',
+    });
   } catch (err) {
     next(err);
   }

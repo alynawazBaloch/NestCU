@@ -632,19 +632,23 @@ export default function RideLiveTrackingScreen({ route, navigation }) {
         return;
       }
 
+      const routeSubject = `${typeof ride.from === 'object' ? ride.from.address : ride.from} → ${typeof ride.to === 'object' ? ride.to.address : ride.to}`;
       const res = await api.post('/conversations', {
         recipientId,
-        context: { module: 'ride', refId: ride._id },
+        contextType: 'ride',
+        contextTitle: routeSubject,
+        context: { module: 'ride', refId: ride._id, subject: routeSubject },
       });
 
       navigation.navigate('Chat', {
         conversationId: res.data.conversation._id,
+        conversation: res.data.conversation,
         recipientId,
         recipientName: isDriver ? 'Passenger' : ride.driver.name,
         context: {
           module: 'ride',
           refId: ride._id,
-          subject: `${typeof ride.from === 'object' ? ride.from.address : ride.from} to ${typeof ride.to === 'object' ? ride.to.address : ride.to}`,
+          subject: routeSubject,
         },
       });
     } catch (err) {

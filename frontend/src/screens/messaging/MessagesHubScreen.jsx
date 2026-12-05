@@ -12,7 +12,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useIsFocused } from '@react-navigation/native';
-import { Feather } from '@expo/vector-icons';
+import { Feather, Ionicons } from '@expo/vector-icons';
 import { Image as ExpoImage } from 'expo-image';
 import { colors, spacing, typography, radii } from '../../theme';
 import api, { resolveMediaUrl } from '../../utils/api';
@@ -31,6 +31,8 @@ export default function MessagesHubScreen({ navigation }) {
   const [loading, setLoading] = useState(true);
   const [conversations, setConversations] = useState([]);
   const [search, setSearch] = useState('');
+  const [activeFilter, setActiveFilter] = useState('all'); // 'all' | 'direct' | 'groups'
+  const [pendingRequestsCount, setPendingRequestsCount] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [failedAvatars, setFailedAvatars] = useState({});
 
@@ -69,19 +71,30 @@ export default function MessagesHubScreen({ navigation }) {
     }
   };
 
+  const fetchPendingFriendCount = async () => {
+    try {
+      const res = await api.get('/friends');
+      const incoming = Array.isArray(res.data?.incomingRequests) ? res.data.incomingRequests : [];
+      setPendingRequestsCount(incoming.length);
+    } catch {
+      // Non-blocking badge sync
+    }
+  };
+
   useEffect(() => {
     if (isFocused) {
       fetchConversations();
+      fetchPendingFriendCount();
     }
   }, [isFocused]);
 
   useEffect(() => {
     fetchConversations();
+    fetchPendingFriendCount();
 
     // Listen to real-time message events to update preview
     const handleNewMessage = (msg) => {
       setConversations(prevConvs => {
-        // Find if conversation already exists in state
         const convIdx = prevConvs.findIndex(c => c._id === msg.conversation);
 
         if (convIdx !== -1) {
@@ -91,33 +104,53 @@ export default function MessagesHubScreen({ navigation }) {
           conv.lastMessage = {
             text: msg.text || (msg.attachment ? 'Sent a photo' : ''),
             sender: msg.sender?._id || msg.sender,
+            senderName: msg.sender?.name,
             createdAt: msg.createdAt
           };
 
-          // Increment unread count if message is not from me
-          if (msg.sender?._id !== currentUser?._id && msg.sender !== currentUser?._id) {
-            const currentUnread = conv.unreadCounts?.[currentUser._id] || 0;
+          const senderId = (msg.sender?._id || msg.sender)?.toString();
+          const myIdStr = (currentUser?._id || currentUser?.id)?.toString();
+          if (senderId && myIdStr && senderId !== myIdStr) {
+            const currentUnread = conv.unreadCounts?.[myIdStr] || 0;
             conv.unreadCounts = {
               ...(conv.unreadCounts || {}),
-              [currentUser._id]: currentUnread + 1
+              [myIdStr]: currentUnread + 1
             };
           }
 
-          updatedConvs.splice(convIdx, 1); // remove
-          updatedConvs.unshift(conv); // prepend to top
+          updatedConvs.splice(convIdx, 1);
+          updatedConvs.unshift(conv);
           return updatedConvs;
         } else {
-          // If conversation is brand new, we fetch lists again
           fetchConversations();
           return prevConvs;
         }
       });
     };
 
+    const handleGroupOrConvChange = () => fetchConversations();
+    const handleFriendUpdate = () => fetchPendingFriendCount();
+
     on('message:new', handleNewMessage);
+    on('conversation:new', handleGroupOrConvChange);
+    on('conversation:request_accepted', handleGroupOrConvChange);
+    on('conversation:request_declined', handleGroupOrConvChange);
+    on('group:updated', handleGroupOrConvChange);
+    on('group:removed', handleGroupOrConvChange);
+    on('group:deleted', handleGroupOrConvChange);
+    on('friend:request', handleFriendUpdate);
+    on('friend:accepted', handleFriendUpdate);
 
     return () => {
       off('message:new', handleNewMessage);
+      off('conversation:new', handleGroupOrConvChange);
+      off('conversation:request_accepted', handleGroupOrConvChange);
+      off('conversation:request_declined', handleGroupOrConvChange);
+      off('group:updated', handleGroupOrConvChange);
+      off('group:removed', handleGroupOrConvChange);
+      off('group:deleted', handleGroupOrConvChange);
+      off('friend:request', handleFriendUpdate);
+      off('friend:accepted', handleFriendUpdate);
     };
   }, []);
 
@@ -178,21 +211,156 @@ export default function MessagesHubScreen({ navigation }) {
     return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
   };
 
+  const myIdStr = (currentUser?._id || currentUser?.id)?.toString() || '';
+  const isIncomingMsgRequest = (conv) => {
+    const reqBy = (conv?.requestedBy?._id || conv?.requestedBy)?.toString();
+    return !conv?.isGroup && conv?.requestStatus === 'pending' && Boolean(reqBy) && reqBy !== myIdStr;
+  };
+  const isOutgoingMsgRequest = (conv) => {
+    const reqBy = (conv?.requestedBy?._id || conv?.requestedBy)?.toString();
+    return !conv?.isGroup && conv?.requestStatus === 'pending' && Boolean(reqBy) && reqBy === myIdStr;
+  };
+  const incomingMsgRequestsCount = conversations.filter(isIncomingMsgRequest).length;
+
+  const getContextBadgeLabel = (mod) => {
+    switch (mod) {
+      case 'ride': return '🚗 Ride';
+      case 'hostel': return '🏠 Hostel';
+      case 'book': return '📚 Book';
+      case 'tech': return '💻 Tech';
+      default: return null;
+    }
+  };
+
   const filteredConversations = conversations.filter(conv => {
+    const incomingReq = isIncomingMsgRequest(conv);
+    if (conv.requestStatus === 'declined' && (conv.requestedBy?._id || conv.requestedBy)?.toString() !== myIdStr) {
+      return false;
+    }
+    if (activeFilter === 'requests') {
+      if (!incomingReq) return false;
+    } else {
+      if (incomingReq) return false;
+      if (activeFilter === 'groups' && !conv.isGroup) return false;
+      if (activeFilter === 'direct' && conv.isGroup) return false;
+    }
+
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
+    if (conv.isGroup) {
+      return (conv.groupName || '').toLowerCase().includes(q);
+    }
     const recipient = getRecipient(conv);
-    return recipient?.name?.toLowerCase().includes(search.toLowerCase());
+    return (
+      recipient?.name?.toLowerCase().includes(q) ||
+      recipient?.rollNumber?.toLowerCase().includes(q)
+    );
   });
 
   const renderConversationRow = ({ item }) => {
-    const recipient = getRecipient(item);
-    if (!recipient) return null;
-
     const myId = (currentUser?._id || currentUser?.id)?.toString();
     const unreadCount = item.unreadCounts?.[myId] || 0;
     const isUnread = unreadCount > 0;
-    const isLastMsgMine = (item.lastMessage?.sender?._id || item.lastMessage?.sender)?.toString() === myId;
+    const lastSenderObj = item.lastMessage?.sender && typeof item.lastMessage.sender === 'object'
+      ? item.lastMessage.sender
+      : null;
+    const lastSenderId = (lastSenderObj?._id || item.lastMessage?.sender)?.toString();
+    const isLastMsgMine = Boolean(lastSenderId && myId && lastSenderId === myId);
+
+    if (item.isGroup) {
+      const groupAvatarUri = !failedAvatars[`grp-${item._id}`] ? resolveMediaUrl(item.groupAvatar) : null;
+      const senderFirstName =
+        item.lastMessage?.senderName?.split(' ')[0] ||
+        lastSenderObj?.name?.split(' ')[0] ||
+        '';
+      const rawPreview = item.lastMessage?.text || (item.lastMessage?.createdAt ? 'Sent a photo' : 'Group created');
+      const groupPreview = isLastMsgMine
+        ? `You: ${rawPreview}`
+        : senderFirstName
+          ? `${senderFirstName}: ${rawPreview}`
+          : rawPreview;
+
+      const isCreator = item.createdBy && ((item.createdBy?._id || item.createdBy)?.toString() === myId);
+
+      return (
+        <View style={styles.rowContainer}>
+          <TouchableOpacity
+            style={styles.rowMain}
+            onPress={() => navigation.navigate('Chat', {
+              conversationId: item._id,
+              conversation: item,
+            })}
+            activeOpacity={0.7}
+          >
+            <View style={[styles.avatarContainer, isUnread && styles.avatarUnreadRing]}>
+              <View style={[styles.avatar, { backgroundColor: '#ECFDF5' }]}>
+                {groupAvatarUri ? (
+                  <ExpoImage
+                    source={{ uri: groupAvatarUri }}
+                    style={styles.avatarImage}
+                    contentFit="cover"
+                    transition={200}
+                    onError={() => setFailedAvatars(prev => ({ ...prev, [`grp-${item._id}`]: true }))}
+                  />
+                ) : (
+                  <Ionicons name="people-outline" size={20} color="#059669" />
+                )}
+              </View>
+            </View>
+
+            <View style={{ flex: 1 }}>
+              <View style={styles.rowHeader}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1, marginRight: 8 }}>
+                  <Text style={[styles.nameText, isUnread && styles.nameUnread]} numberOfLines={1}>
+                    {item.groupName || 'Campus Group'}
+                  </Text>
+                  <View style={styles.groupBadgeChip}>
+                    <Text style={styles.groupBadgeChipText}>GROUP</Text>
+                  </View>
+                </View>
+                <Text style={styles.timeText}>{getFormattedTime(item.lastMessage?.createdAt || item.updatedAt)}</Text>
+              </View>
+
+              <View style={styles.rowBody}>
+                <Text style={[styles.previewText, isUnread && styles.previewUnread]} numberOfLines={1}>
+                  {groupPreview}
+                </Text>
+                <View style={styles.indicators}>
+                  {isUnread && (
+                    <View style={styles.unreadBadge}>
+                      <Text style={styles.unreadBadgeText}>{unreadCount}</Text>
+                    </View>
+                  )}
+                </View>
+              </View>
+            </View>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.deleteBtn}
+            onPress={() => {
+              if (isCreator) {
+                handleDelete(item._id);
+              } else {
+                navigation.navigate('GroupInfo', { conversationId: item._id, initialConversation: item });
+              }
+            }}
+          >
+            <Feather name={isCreator ? 'trash-2' : 'info'} size={18} color={colors.textSecondary} />
+          </TouchableOpacity>
+        </View>
+      );
+    }
+
+    const recipient = getRecipient(item);
+    if (!recipient) return null;
+
     const recipientIdStr = (recipient._id || recipient.id)?.toString();
     const avatarUri = !failedAvatars[recipientIdStr] ? resolveMediaUrl(recipient.avatarUrl) : null;
+    const workCtx = item.contextType && item.contextType !== 'general' ? item.contextType : item.context?.module;
+    const workCtxLabel = getContextBadgeLabel(workCtx);
+    const outgoingReq = isOutgoingMsgRequest(item);
+    const incomingReq = isIncomingMsgRequest(item);
 
     return (
       <View style={styles.rowContainer}>
@@ -200,6 +368,7 @@ export default function MessagesHubScreen({ navigation }) {
           style={styles.rowMain}
           onPress={() => navigation.navigate('Chat', {
             conversationId: item._id,
+            conversation: item,
             recipientId: recipient._id,
             recipientName: recipient.name,
             recipientAvatar: recipient.avatarUrl,
@@ -236,9 +405,21 @@ export default function MessagesHubScreen({ navigation }) {
                 {isLastMsgMine ? 'You: ' : ''}{item.lastMessage?.text || (item.lastMessage?.createdAt ? 'Sent a photo' : 'No messages yet')}
               </Text>
 
-              {/* Unread badge & Context Chip */}
+              {/* Unread badge, Message Request Status & Work Context Chip */}
               <View style={styles.indicators}>
-                {item.context?.module ? (
+                {outgoingReq ? (
+                  <View style={styles.requestSentChip}>
+                    <Text style={styles.requestSentChipText}>Request Sent</Text>
+                  </View>
+                ) : incomingReq ? (
+                  <View style={styles.incomingReqChip}>
+                    <Text style={styles.incomingReqChipText}>Message Request</Text>
+                  </View>
+                ) : workCtxLabel ? (
+                  <View style={styles.contextChip}>
+                    <Text style={styles.contextChipText}>{workCtxLabel}</Text>
+                  </View>
+                ) : item.context?.module ? (
                   <View style={styles.contextChip}>
                     {renderContextIcon(item.context.module)}
                     <Text style={styles.contextChipText}>{item.context.module.toUpperCase()}</Text>
@@ -265,17 +446,69 @@ export default function MessagesHubScreen({ navigation }) {
 
   return (
     <SafeAreaView style={styles.container}>
-      {/* Search Header */}
+      {/* Top Action Header: Find People / Friends + New Group */}
+      <View style={styles.topHeader}>
+        <Text style={styles.headerBrandTitle}>Messages</Text>
+        <View style={styles.headerActionBtns}>
+          <TouchableOpacity
+            style={styles.directoryPillBtn}
+            onPress={() => navigation.navigate('PeopleDirectory', { initialTab: pendingRequestsCount > 0 ? 'requests' : 'find' })}
+            activeOpacity={0.85}
+          >
+            <Ionicons name="person-add-outline" size={15} color={colors.primary} />
+            <Text style={styles.directoryPillText}>Find People</Text>
+            {pendingRequestsCount > 0 && (
+              <View style={styles.reqBadge}>
+                <Text style={styles.reqBadgeText}>{pendingRequestsCount}</Text>
+              </View>
+            )}
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.newGroupBtn}
+            onPress={() => navigation.navigate('CreateGroup')}
+            activeOpacity={0.85}
+          >
+            <Ionicons name="people-outline" size={16} color="#FFFFFF" />
+            <Text style={styles.newGroupBtnText}>New Group</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+
+      {/* Search & Filter Header */}
       <View style={styles.searchContainer}>
         <View style={styles.searchWrapper}>
-          <Feather name="search" size={20} color={colors.textSecondary} />
+          <Feather name="search" size={18} color={colors.textSecondary} />
           <TextInput
-            placeholder="Search conversations..."
+            placeholder="Search chats, Roll No., or groups..."
             value={search}
             onChangeText={setSearch}
             style={styles.searchInput}
             placeholderTextColor={colors.textSecondary}
           />
+        </View>
+        <View style={styles.filterRow}>
+          {[
+            { key: 'all', label: 'All' },
+            { key: 'direct', label: 'Direct' },
+            { key: 'groups', label: 'Groups' },
+            {
+              key: 'requests',
+              label: incomingMsgRequestsCount > 0 ? `Requests (${incomingMsgRequestsCount})` : 'Requests',
+              badge: incomingMsgRequestsCount,
+            },
+          ].map((f) => (
+            <TouchableOpacity
+              key={f.key}
+              style={[styles.filterChip, activeFilter === f.key && styles.filterChipActive]}
+              onPress={() => setActiveFilter(f.key)}
+            >
+              <Text style={[styles.filterChipText, activeFilter === f.key && styles.filterChipTextActive]}>
+                {f.label}
+              </Text>
+              {f.badge > 0 && activeFilter !== f.key ? <View style={styles.filterReqDot} /> : null}
+            </TouchableOpacity>
+          ))}
         </View>
       </View>
 
@@ -295,8 +528,14 @@ export default function MessagesHubScreen({ navigation }) {
           ListEmptyComponent={
             <View style={styles.emptyContainer}>
               <Feather name="message-square" size={48} color={colors.textTertiary} />
-              <Text style={styles.emptyTitle}>No Conversations</Text>
-              <Text style={styles.emptySubtitle}>Start a chat from one of the listings or stubs!</Text>
+              <Text style={styles.emptyTitle}>
+                {activeFilter === 'requests' ? 'No Message Requests' : 'No Conversations'}
+              </Text>
+              <Text style={styles.emptySubtitle}>
+                {activeFilter === 'requests'
+                  ? 'Non-friend direct message requests appear here for your approval.'
+                  : 'Start a chat from listings, Friends, or Find People!'}
+              </Text>
             </View>
           }
         />
@@ -307,7 +546,91 @@ export default function MessagesHubScreen({ navigation }) {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
-  searchContainer: { padding: spacing.base, borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.surface },
+  topHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: spacing.base,
+    paddingTop: 10,
+    paddingBottom: 8,
+    backgroundColor: colors.surface,
+  },
+  headerBrandTitle: { fontSize: 22, fontWeight: '800', color: colors.text },
+  headerActionBtns: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  directoryPillBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: radii.full,
+  },
+  directoryPillText: { fontSize: 12, fontWeight: '700', color: colors.primary },
+  reqBadge: {
+    backgroundColor: '#EF4444',
+    minWidth: 16,
+    height: 16,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 4,
+  },
+  reqBadgeText: { color: '#FFFFFF', fontSize: 10, fontWeight: '800' },
+  newGroupBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: colors.primary,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: radii.full,
+  },
+  newGroupBtnText: { fontSize: 12, fontWeight: '700', color: '#FFFFFF' },
+  searchContainer: { paddingHorizontal: spacing.base, paddingBottom: 10, borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.surface },
+  filterRow: { flexDirection: 'row', gap: 8, marginTop: 10 },
+  filterChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 13,
+    paddingVertical: 6,
+    borderRadius: radii.full,
+    backgroundColor: '#F1F5F9',
+  },
+  filterChipActive: { backgroundColor: '#181A1F' },
+  filterChipText: { fontSize: 12, fontWeight: '700', color: '#475569' },
+  filterChipTextActive: { color: '#FFFFFF' },
+  filterReqDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: '#F59E0B' },
+  requestSentChip: {
+    backgroundColor: '#F1F5F9',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: radii.full,
+  },
+  requestSentChipText: { fontSize: 9, fontWeight: '700', color: '#475569' },
+  incomingReqChip: {
+    backgroundColor: '#FEF3C7',
+    borderWidth: 1,
+    borderColor: '#FCD34D',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: radii.full,
+  },
+  incomingReqChipText: { fontSize: 9, fontWeight: '800', color: '#B45309' },
+  groupBadgeChip: {
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: radii.full,
+  },
+  groupBadgeChipText: { fontSize: 9, fontWeight: '800', color: '#059669' },
   searchWrapper: {
     flexDirection: 'row',
     alignItems: 'center',

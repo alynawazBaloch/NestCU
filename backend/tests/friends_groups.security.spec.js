@@ -1,0 +1,335 @@
+const { test, expect } = require('@playwright/test');
+const jwt = require('jsonwebtoken');
+const User = require('../src/models/User');
+const { clearDatabase, closeDB } = require('./helpers/data.helper');
+
+test.describe('NestCU Social Directory, Friend Requests & Group Chat Security Tests', () => {
+  let tokenA, tokenB, tokenC;
+  let userA, userB, userC;
+  let jwtSecret;
+
+  test.beforeAll(async () => {
+    jwtSecret = process.env.JWT_ACCESS_SECRET || 'supersecretaccesskey12345!@#';
+  });
+
+  test.beforeEach(async () => {
+    await clearDatabase();
+
+    userA = new User({
+      name: 'Ali Nawaz',
+      email: 'fa23-bcs-029@cuiatk.edu.pk',
+      passwordHash: 'Password123!',
+      department: 'BCS',
+      yearOfStudy: '3rd Year',
+      role: 'student',
+      verified: true,
+    });
+    await userA.save();
+
+    userB = new User({
+      name: 'Muhammad Shahryr',
+      email: 'fa23-bcs-014@cuiatk.edu.pk',
+      passwordHash: 'Password123!',
+      department: 'BCS',
+      yearOfStudy: '3rd Year',
+      role: 'student',
+      verified: true,
+    });
+    await userB.save();
+
+    userC = new User({
+      name: 'Sara Khan',
+      email: 'fa22-bse-088@cuiatk.edu.pk',
+      passwordHash: 'Password123!',
+      department: 'BSE',
+      yearOfStudy: '4th Year',
+      role: 'student',
+      verified: true,
+    });
+    await userC.save();
+
+    tokenA = jwt.sign({ id: userA._id }, jwtSecret, { expiresIn: '15m' });
+    tokenB = jwt.sign({ id: userB._id }, jwtSecret, { expiresIn: '15m' });
+    tokenC = jwt.sign({ id: userC._id }, jwtSecret, { expiresIn: '15m' });
+  });
+
+  test.afterAll(async () => {
+    await closeDB();
+  });
+
+  test('1. Roll Number auto-extracted & default directory lists all active students sorted alphabetically + Roll No. search', async ({ request }) => {
+    expect(userA.rollNumber).toBe('FA23-BCS-029');
+
+    // Default listing without q returns all active users (sorted alphabetically by name) excluding requester
+    const allRes = await request.get('/api/friends/search', {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    });
+    expect(allRes.status()).toBe(200);
+    const allBody = await allRes.json();
+    expect(allBody.total).toBe(2);
+    expect(allBody.users.map((u) => u.name)).toEqual(['Muhammad Shahryr', 'Sara Khan']);
+
+    const res = await request.get('/api/friends/search?q=fa23-bcs-014', {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    });
+    expect(res.status()).toBe(200);
+    const body = await res.json();
+    expect(body.users.length).toBe(1);
+    expect(body.users[0].name).toBe('Muhammad Shahryr');
+    expect(body.users[0].rollNumber).toBe('FA23-BCS-014');
+    expect(body.users[0].friendshipStatus).toBe('none');
+  });
+
+  test('2. Full Friend Request lifecycle: send -> incoming/outgoing -> accept -> friends -> unfriend', async ({ request }) => {
+    // A sends friend request to B
+    const sendRes = await request.post(`/api/friends/request/${userB._id}`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    });
+    expect(sendRes.status()).toBe(201);
+    const sendBody = await sendRes.json();
+    expect(sendBody.status).toBe('outgoing_pending');
+    const requestId = sendBody.requestId;
+
+    // A cannot accept B's incoming request (only B can)
+    const forbidAccept = await request.post(`/api/friends/accept/${requestId}`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    });
+    expect(forbidAccept.status()).toBe(403);
+
+    // B sees incoming request and accepts
+    const listB = await request.get('/api/friends', {
+      headers: { Authorization: `Bearer ${tokenB}` },
+    });
+    expect(listB.status()).toBe(200);
+    const listBBody = await listB.json();
+    expect(listBBody.incomingRequests.length).toBe(1);
+    expect(listBBody.incomingRequests[0].user.rollNumber).toBe('FA23-BCS-029');
+
+    const acceptRes = await request.post(`/api/friends/accept/${requestId}`, {
+      headers: { Authorization: `Bearer ${tokenB}` },
+    });
+    expect(acceptRes.status()).toBe(200);
+
+    // Both A and B appear in each other's friends list
+    const friendsA = await (await request.get('/api/friends', { headers: { Authorization: `Bearer ${tokenA}` } })).json();
+    expect(friendsA.friends.map((f) => f._id)).toContain(userB._id.toString());
+
+    // Unfriend removes from both lists
+    const unfriendRes = await request.delete(`/api/friends/${userB._id}`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    });
+    expect(unfriendRes.status()).toBe(200);
+
+    const friendsAfter = await (await request.get('/api/friends', { headers: { Authorization: `Bearer ${tokenB}` } })).json();
+    expect(friendsAfter.friends.length).toBe(0);
+  });
+
+  test('3. Reverse pending request auto-accepts & cancel works', async ({ request }) => {
+    const r1 = await request.post(`/api/friends/request/${userB._id}`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    });
+    const { requestId } = await r1.json();
+
+    // B sends request to A -> auto-accepts
+    const r2 = await request.post(`/api/friends/request/${userA._id}`, {
+      headers: { Authorization: `Bearer ${tokenB}` },
+    });
+    expect(r2.status()).toBe(200);
+    const r2Body = await r2.json();
+    expect(r2Body.status).toBe('friends');
+    expect(r2Body.autoAccepted).toBe(true);
+
+    // A sends to C and cancels
+    const r3 = await request.post(`/api/friends/request/${userC._id}`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    });
+    const r3Body = await r3.json();
+    const cancelRes = await request.delete(`/api/friends/request/${r3Body.requestId}`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    });
+    expect(cancelRes.status()).toBe(200);
+    expect(requestId).toBeTruthy();
+  });
+
+  test('4. Group creation, WhatsApp-style settings enforcement, admin promote/dismiss, member add/remove & creator-only delete', async ({ request }) => {
+    // A creates group with B
+    const createRes = await request.post('/api/conversations/groups', {
+      headers: { Authorization: `Bearer ${tokenA}` },
+      data: {
+        groupName: 'FYP Squad',
+        groupDescription: 'Final year project coordination',
+        memberIds: [userB._id],
+        onlyAdminsCanMessage: false,
+      },
+    });
+    expect(createRes.status()).toBe(201);
+    const { conversation: group } = await createRes.json();
+    expect(group.isGroup).toBe(true);
+    expect(group.groupName).toBe('FYP Squad');
+    expect(group.participants.length).toBe(2);
+
+    // Non-admin B cannot update group settings (403)
+    const nonAdminSetting = await request.patch(`/api/conversations/${group._id}/group`, {
+      headers: { Authorization: `Bearer ${tokenB}` },
+      data: { onlyAdminsCanMessage: true },
+    });
+    expect(nonAdminSetting.status()).toBe(403);
+
+    // Admin A locks messaging to admins only
+    const lockRes = await request.patch(`/api/conversations/${group._id}/group`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+      data: { onlyAdminsCanMessage: true },
+    });
+    expect(lockRes.status()).toBe(200);
+
+    // Non-admin B gets 403 trying to send message when locked
+    const blockedMsg = await request.post(`/api/conversations/${group._id}/messages`, {
+      headers: { Authorization: `Bearer ${tokenB}` },
+      data: { text: 'Can I speak here?' },
+    });
+    expect(blockedMsg.status()).toBe(403);
+
+    // Admin A CAN send message when locked
+    const adminMsg = await request.post(`/api/conversations/${group._id}/messages`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+      data: { text: 'Admins announcement' },
+    });
+    expect(adminMsg.status()).toBe(201);
+
+    // Admin A adds C and promotes B to Admin
+    const addRes = await request.post(`/api/conversations/${group._id}/members`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+      data: { memberIds: [userC._id] },
+    });
+    expect(addRes.status()).toBe(200);
+    expect((await addRes.json()).conversation.participants.length).toBe(3);
+
+    const promoteRes = await request.post(`/api/conversations/${group._id}/admins/${userB._id}`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    });
+    expect(promoteRes.status()).toBe(200);
+
+    // Now B CAN send message while locked
+    const promotedMsg = await request.post(`/api/conversations/${group._id}/messages`, {
+      headers: { Authorization: `Bearer ${tokenB}` },
+      data: { text: 'Now I am admin too!' },
+    });
+    expect(promotedMsg.status()).toBe(201);
+
+    // B cannot dismiss creator A or delete group
+    const dismissCreator = await request.delete(`/api/conversations/${group._id}/admins/${userA._id}`, {
+      headers: { Authorization: `Bearer ${tokenB}` },
+    });
+    expect(dismissCreator.status()).toBe(403);
+
+    const nonCreatorDelete = await request.delete(`/api/conversations/${group._id}`, {
+      headers: { Authorization: `Bearer ${tokenB}` },
+    });
+    expect(nonCreatorDelete.status()).toBe(403);
+
+    // C leaves group cleanly
+    const leaveRes = await request.delete(`/api/conversations/${group._id}/members/${userC._id}`, {
+      headers: { Authorization: `Bearer ${tokenC}` },
+    });
+    expect(leaveRes.status()).toBe(200);
+
+    // Creator A deletes group cleanly
+    const delRes = await request.delete(`/api/conversations/${group._id}`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    });
+    expect(delRes.status()).toBe(200);
+  });
+
+  test('5. Non-friend general DM creates Message Request (pending), sender cannot self-accept (403), recipient can accept or decline', async ({ request }) => {
+    // Non-friend User A initiates general DM to User B -> pending request
+    const createRes = await request.post('/api/conversations', {
+      headers: { Authorization: `Bearer ${tokenA}` },
+      data: { recipientId: userB._id, contextType: 'general' },
+    });
+    expect(createRes.status()).toBe(201);
+    const { conversation } = await createRes.json();
+    expect(conversation.requestStatus).toBe('pending');
+    expect(conversation.requestedBy.toString()).toBe(userA._id.toString());
+
+    // Sender A cannot self-accept (403)
+    const selfAccept = await request.post(`/api/conversations/${conversation._id}/accept-request`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    });
+    expect(selfAccept.status()).toBe(403);
+
+    // Non-participant User C cannot accept (403)
+    const outsiderAccept = await request.post(`/api/conversations/${conversation._id}/accept-request`, {
+      headers: { Authorization: `Bearer ${tokenC}` },
+    });
+    expect(outsiderAccept.status()).toBe(403);
+
+    // Recipient B accepts -> becomes active
+    const acceptRes = await request.post(`/api/conversations/${conversation._id}/accept-request`, {
+      headers: { Authorization: `Bearer ${tokenB}` },
+    });
+    expect(acceptRes.status()).toBe(200);
+    const acceptBody = await acceptRes.json();
+    expect(acceptBody.conversation.requestStatus).toBe('active');
+    expect(acceptBody.conversation.requestedBy).toBeNull();
+
+    // Non-friend User A initiates general DM to User C -> C declines -> messaging blocked (403)
+    const reqC = await (await request.post('/api/conversations', {
+      headers: { Authorization: `Bearer ${tokenA}` },
+      data: { recipientId: userC._id, contextType: 'general' },
+    })).json();
+    expect(reqC.conversation.requestStatus).toBe('pending');
+
+    const declineRes = await request.post(`/api/conversations/${reqC.conversation._id}/decline-request`, {
+      headers: { Authorization: `Bearer ${tokenC}` },
+    });
+    expect(declineRes.status()).toBe(200);
+
+    const blockedMsg = await request.post(`/api/conversations/${reqC.conversation._id}/messages`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+      data: { text: 'Message after decline' },
+    });
+    expect(blockedMsg.status()).toBe(403);
+  });
+
+  test('6. Listing/Work inquiries skip Message Requests (active immediately), and accepting a Friend Request auto-promotes pending DM to active', async ({ request }) => {
+    const mongoose = require('mongoose');
+    const techRefId = new mongoose.Types.ObjectId();
+
+    // Non-friend listing inquiry (contextType: 'tech') -> immediately active
+    const workRes = await request.post('/api/conversations', {
+      headers: { Authorization: `Bearer ${tokenA}` },
+      data: {
+        recipientId: userB._id,
+        contextType: 'tech',
+        contextTitle: 'MacBook Pro M2',
+        context: { module: 'tech', refId: techRefId, subject: 'MacBook Pro M2' },
+      },
+    });
+    expect(workRes.status()).toBe(201);
+    const workBody = await workRes.json();
+    expect(workBody.conversation.requestStatus).toBe('active');
+    expect(workBody.conversation.contextType).toBe('tech');
+    expect(workBody.conversation.contextTitle).toBe('MacBook Pro M2');
+
+    // Non-friend general DM from A -> C starts pending
+    const dmRes = await (await request.post('/api/conversations', {
+      headers: { Authorization: `Bearer ${tokenA}` },
+      data: { recipientId: userC._id, contextType: 'general' },
+    })).json();
+    expect(dmRes.conversation.requestStatus).toBe('pending');
+
+    // A sends friend request to C and C accepts -> pending DM auto-promotes to active
+    const fr = await (await request.post(`/api/friends/request/${userC._id}`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    })).json();
+    const acceptFr = await request.post(`/api/friends/accept/${fr.requestId}`, {
+      headers: { Authorization: `Bearer ${tokenC}` },
+    });
+    expect(acceptFr.status()).toBe(200);
+
+    const updatedConv = await (await request.get(`/api/conversations/${dmRes.conversation._id}`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    })).json();
+    expect(updatedConv.conversation.requestStatus).toBe('active');
+  });
+});

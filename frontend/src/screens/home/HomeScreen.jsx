@@ -17,7 +17,7 @@ import Animated, {
   useSharedValue, 
   FadeInRight
 } from 'react-native-reanimated';
-import { Feather } from '@expo/vector-icons';
+import { Feather, Ionicons } from '@expo/vector-icons';
 import { colors, spacing } from '../../theme';
 import { useAuthStore } from '../../store/authStore';
 import { useTabBarScroll } from '../../context/TabBarScrollContext';
@@ -303,6 +303,32 @@ export default function HomeScreen({ navigation }) {
           />
         )}
 
+        {/* Prominent People / Campus Peers Card directly above Campus Services */}
+        <View style={styles.peopleModuleSection}>
+          <TouchableOpacity
+            activeOpacity={0.85}
+            style={styles.peopleModuleCard}
+            onPress={() => navigation.navigate('PeopleDirectory')}
+          >
+            <View style={styles.peopleIconCircle}>
+              <Ionicons name="people" size={24} color="#2563EB" />
+            </View>
+            <View style={styles.peopleTextCol}>
+              <View style={styles.peopleTopRow}>
+                <Text style={styles.peopleTitle}>People</Text>
+                <View style={styles.peoplePillTag}>
+                  <Text style={styles.peoplePillTagText}>CAMPUS PEERS</Text>
+                </View>
+              </View>
+              <Text style={styles.peopleTagline}>Wanna connect with your friends?</Text>
+              <Text style={styles.peopleSubtitle}>
+                Browse all registered COMSATS students, search by roll number, and send friend requests
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={20} color="#64748B" />
+          </TouchableOpacity>
+        </View>
+
         {/* Quick Hub Hub Navigation Grid with Dark Action Buttons */}
         <View style={styles.hubSection}>
           <Text style={styles.sectionTitle}>Campus Services</Text>
@@ -409,6 +435,7 @@ export default function HomeScreen({ navigation }) {
                     { label: 'Verified Student Hostels', screen: 'HostelList', icon: 'home' },
                     { label: 'Books & Bundles Marketplace', screen: 'BookMarketplace', icon: 'book' },
                     { label: 'Tech & Gadgets Resale', screen: 'TechMarketplace', icon: 'cpu' },
+                    { label: 'Find Peers & Roll No. Directory', screen: 'PeopleDirectory', icon: 'users' },
                     { label: 'FYP & Study Groups Hub', screen: 'AcademicHub', icon: 'award' },
                   ].map((shortcut) => (
                     <TouchableOpacity
@@ -591,8 +618,73 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: '#94A3B8',
   },
+  peopleModuleSection: {
+    marginTop: 22,
+    paddingHorizontal: 20,
+  },
+  peopleModuleCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 22,
+    padding: 16,
+    borderWidth: 1.5,
+    borderColor: '#E2E8F0',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.06,
+    shadowRadius: 10,
+    elevation: 2,
+    gap: 14,
+  },
+  peopleIconCircle: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: '#EEF2FF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  peopleTextCol: {
+    flex: 1,
+  },
+  peopleTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  peopleTitle: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  peoplePillTag: {
+    backgroundColor: '#EEF2FF',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 9999,
+  },
+  peoplePillTagText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#4338CA',
+    letterSpacing: 0.5,
+  },
+  peopleTagline: {
+    fontSize: 13.5,
+    fontWeight: '600',
+    color: '#2563EB',
+    marginTop: 2,
+  },
+  peopleSubtitle: {
+    fontSize: 12.5,
+    color: '#64748B',
+    lineHeight: 17,
+    marginTop: 3,
+  },
   hubSection: {
-    marginTop: 28,
+    marginTop: 24,
     paddingHorizontal: 20,
   },
   hubGrid: {

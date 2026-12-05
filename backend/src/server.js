@@ -172,6 +172,7 @@ app.use('/api/coding', require('./routes/coding.routes'));
 app.use('/api/resources', require('./routes/resources.routes'));
 app.use('/api/study-groups', require('./routes/study-groups.routes'));
 app.use('/api/conversations', require('./routes/conversations.routes'));
+app.use('/api/friends', require('./routes/friends.routes'));
 app.use('/api/academic', require('./routes/academic.routes'));
 app.use('/api/notifications', require('./routes/notifications.routes'));
 app.use('/api/admin', require('./routes/admin.routes'));

@@ -104,13 +104,17 @@ export default function TechItemDetailScreen({ route, navigation }) {
     try {
       const res = await api.post('/conversations', {
         recipientId: ownerId,
+        contextType: 'tech',
+        contextTitle: item?.name || item?.title || 'Tech Item',
         context: {
           module: 'tech',
-          refId: item?._id || id
+          refId: item?._id || id,
+          subject: item?.name || item?.title || 'Tech Item'
         }
       });
       navigation.navigate('Chat', {
         conversationId: res.data?.conversation?._id,
+        conversation: res.data?.conversation,
         recipientId: ownerId,
         recipientName: sellerObj?.name || 'Campus Seller',
         context: {

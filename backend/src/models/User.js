@@ -29,6 +29,17 @@ const userSchema = new mongoose.Schema({
     minlength: 3,
     trim: true
   },
+  rollNumber: {
+    type: String,
+    trim: true,
+    uppercase: true,
+    index: true
+  },
+  friends: [{
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User',
+    index: true
+  }],
   department: {
     type: String,
     enum: ['BCS', 'BSE', 'BEE', 'MBA', 'BBA', 'BSCS', 'other']
@@ -196,8 +207,15 @@ const userSchema = new mongoose.Schema({
   timestamps: true
 });
 
-// Pre-save bcrypt hashing hook with strict isModified guard (never double-hash passwordHash)
+// Pre-save hook: auto-extract rollNumber + bcrypt password hashing (strict isModified guard)
 userSchema.pre('save', async function(next) {
+  if (!this.rollNumber && this.email) {
+    const prefix = String(this.email).split('@')[0]?.trim().toUpperCase();
+    if (prefix && (/^[A-Z]{2}\d{2}-[A-Z]{2,5}-\d{1,4}$/i.test(prefix) || this.email.toLowerCase().endsWith('@cuiatk.edu.pk'))) {
+      this.rollNumber = prefix;
+    }
+  }
+
   if (!this.isModified('password') || !this.password || this.isModified('passwordHash')) {
     if (this.password && this.isModified('passwordHash')) {
       this.password = undefined;

@@ -42,8 +42,11 @@ import UploadResourceScreen from '../screens/academic/UploadResourceScreen';
 import StudyGroupsScreen from '../screens/academic/StudyGroupsScreen';
 import StudyGroupChatScreen from '../screens/academic/StudyGroupChatScreen';
 
-// 1-on-1 Chat Screen
+// 1-on-1 Chat, Groups & Directory Screens
 import ChatScreen from '../screens/messaging/ChatScreen';
+import PeopleDirectoryScreen from '../screens/messaging/PeopleDirectoryScreen';
+import CreateGroupScreen from '../screens/messaging/CreateGroupScreen';
+import GroupInfoScreen from '../screens/messaging/GroupInfoScreen';
 
 // Rides
 import RidesHomeScreen from '../screens/rides/RidesHomeScreen';
@@ -140,8 +143,11 @@ export default function RootNavigator() {
         <Stack.Screen name="StudyGroups" component={StudyGroupsScreen} />
         <Stack.Screen name="StudyGroupChat" component={StudyGroupChatScreen} />
 
-        {/* 1-on-1 Chat Screen */}
+        {/* 1-on-1 Chat, Groups & Directory Stack */}
         <Stack.Screen name="Chat" component={ChatScreen} />
+        <Stack.Screen name="PeopleDirectory" component={PeopleDirectoryScreen} />
+        <Stack.Screen name="CreateGroup" component={CreateGroupScreen} />
+        <Stack.Screen name="GroupInfo" component={GroupInfoScreen} />
 
         {/* Rides Stack */}
         <Stack.Screen name="RidesHome" component={RidesHomeScreen} />

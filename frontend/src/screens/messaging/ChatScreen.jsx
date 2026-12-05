@@ -23,15 +23,25 @@ import { Image as ExpoImage } from 'expo-image';
 import { colors, spacing, typography, radii, shadows, getTheme } from '../../theme';
 import api, { resolveMediaUrl } from '../../utils/api';
 import { pickImageFromGallery, appendAssetToFormData, isLocalImageAsset } from '../../utils/imagePicker';
+import { invalidateCache } from '../../utils/queryCache';
 import { useAuthStore } from '../../store/authStore';
 import { useSocket } from '../../context/SocketContext';
 import GlassCard from '../../components/glass/GlassCard';
 
 const CAMPUS_MEETUP_POINTS = ['Library', 'Main Cafeteria', 'Admin Block Lobby', 'Student Center'];
+const GROUP_SENDER_COLORS = ['#2563EB', '#059669', '#D97706', '#7C3AED', '#DB2777', '#0891B2'];
 const toIdStr = (val) => (val?._id || val)?.toString() || '';
+const getSenderColor = (idStr) => {
+  if (!idStr) return GROUP_SENDER_COLORS[0];
+  let hash = 0;
+  for (let i = 0; i < idStr.length; i++) {
+    hash = (hash * 31 + idStr.charCodeAt(i)) | 0;
+  }
+  return GROUP_SENDER_COLORS[Math.abs(hash) % GROUP_SENDER_COLORS.length];
+};
 
 export default function ChatScreen({ route, navigation }) {
-  const { conversationId, recipientId, recipientName, recipientAvatar, context } = route.params;
+  const { conversationId, recipientId, recipientName, recipientAvatar, context, conversation: initialConversation } = route.params || {};
   const insets = useSafeAreaInsets();
   const currentUser = useAuthStore(state => state.user);
   const isDark = useAuthStore(state => state.isDark);
@@ -40,6 +50,7 @@ export default function ChatScreen({ route, navigation }) {
   const { joinRoom, leaveRoom, on, off, emit, isConnected } = useSocket();
 
   const [loading, setLoading] = useState(true);
+  const [conversation, setConversation] = useState(initialConversation || null);
   const [messages, setMessages] = useState([]);
   const [inputText, setInputText] = useState('');
   const [sending, setSending] = useState(false);
@@ -103,9 +114,15 @@ export default function ChatScreen({ route, navigation }) {
 
   const fetchMessages = async () => {
     try {
-      const res = await api.get(`/conversations/${conversationId}/messages`);
-      setMessages(res.data.messages || []);
-      
+      const [msgRes, convRes] = await Promise.all([
+        api.get(`/conversations/${conversationId}/messages`),
+        api.get(`/conversations/${conversationId}`).catch(() => null),
+      ]);
+      setMessages(msgRes.data.messages || []);
+      if (convRes?.data?.conversation) {
+        setConversation(convRes.data.conversation);
+      }
+
       // Mark as read on mount via REST and Socket
       await api.put(`/conversations/${conversationId}/read`).catch(() => {});
       emit('conversation:read', { conversationId });
@@ -229,11 +246,40 @@ export default function ChatScreen({ route, navigation }) {
       }
     };
 
+    const handleGroupUpdated = (payload) => {
+      if (toIdStr(payload?.conversation?._id) === toIdStr(conversationId)) {
+        setConversation(payload.conversation);
+      }
+    };
+    const handleGroupLeftOrDeleted = (payload) => {
+      if (toIdStr(payload?.conversationId) === toIdStr(conversationId)) {
+        navigation.goBack();
+      }
+    };
+
+    const handleRequestAccepted = (payload) => {
+      if (!payload?.conversationId || toIdStr(payload.conversationId) === toIdStr(conversationId)) {
+        setConversation((prev) =>
+          payload?.conversation || (prev ? { ...prev, requestStatus: 'active', requestedBy: null } : prev)
+        );
+      }
+    };
+    const handleRequestDeclined = (payload) => {
+      if (toIdStr(payload?.conversationId) === toIdStr(conversationId)) {
+        navigation.goBack();
+      }
+    };
+
     on('message:new', handleNewMessage);
     on('message:delivered', handleMessageDelivered);
     on('message:read', handleMessageRead);
     on('typing:start', handleTypingStart);
     on('typing:stop', handleTypingStop);
+    on('group:updated', handleGroupUpdated);
+    on('group:removed', handleGroupLeftOrDeleted);
+    on('group:deleted', handleGroupLeftOrDeleted);
+    on('conversation:request_accepted', handleRequestAccepted);
+    on('conversation:request_declined', handleRequestDeclined);
 
     return () => {
       leaveRoom('conversation', conversationId);
@@ -242,6 +288,11 @@ export default function ChatScreen({ route, navigation }) {
       off('message:read', handleMessageRead);
       off('typing:start', handleTypingStart);
       off('typing:stop', handleTypingStop);
+      off('group:updated', handleGroupUpdated);
+      off('group:removed', handleGroupLeftOrDeleted);
+      off('group:deleted', handleGroupLeftOrDeleted);
+      off('conversation:request_accepted', handleRequestAccepted);
+      off('conversation:request_declined', handleRequestDeclined);
     };
   }, [conversationId, isConnected, myId]);
 
@@ -359,27 +410,82 @@ export default function ChatScreen({ route, navigation }) {
     }
   };
 
+  const isGroup = Boolean(conversation?.isGroup);
+  const groupAdminIds = new Set([
+    ...(conversation?.admins || []).map(toIdStr),
+    ...(conversation?.createdBy ? [toIdStr(conversation.createdBy)] : []),
+  ]);
+  const amIGroupAdmin = isGroup && groupAdminIds.has(myId);
+  const isChatLockedForMe = Boolean(
+    isGroup && conversation?.groupSettings?.onlyAdminsCanMessage && !amIGroupAdmin
+  );
+  const isPendingRequest = !isGroup && conversation?.requestStatus === 'pending';
+  const requestedById = toIdStr(conversation?.requestedBy);
+  const isIncomingMessageRequest = Boolean(isPendingRequest && requestedById && myId && requestedById !== myId);
+  const isOutgoingMessageRequest = Boolean(isPendingRequest && requestedById && myId && requestedById === myId);
+
+  const handleAcceptMessageRequest = async () => {
+    setActionLoading(true);
+    try {
+      const res = await api.post(`/conversations/${conversationId}/accept-request`);
+      if (res.data?.conversation) {
+        setConversation(res.data.conversation);
+      } else {
+        setConversation((prev) => (prev ? { ...prev, requestStatus: 'active', requestedBy: null } : prev));
+      }
+      invalidateCache('conversations:list');
+    } catch (err) {
+      Alert.alert('Error', err.response?.data?.error || 'Failed to accept message request.');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleDeclineMessageRequest = async () => {
+    setActionLoading(true);
+    try {
+      await api.post(`/conversations/${conversationId}/decline-request`);
+      invalidateCache('conversations:list');
+      navigation.goBack();
+    } catch (err) {
+      Alert.alert('Error', err.response?.data?.error || 'Failed to decline message request.');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
   const renderMessageItem = ({ item, index }) => {
-    const isMe = toIdStr(item.sender) === myId;
+    if (item.type === 'system') {
+      return (
+        <View style={styles.systemEventRow}>
+          <View style={styles.systemEventPill}>
+            <Text style={styles.systemEventText}>{item.text}</Text>
+          </View>
+        </View>
+      );
+    }
+
+    const senderObj = item.sender && typeof item.sender === 'object' ? item.sender : null;
+    const senderIdStr = toIdStr(item.sender);
+    const isMe = senderIdStr === myId;
     const isRead = (item.readBy || []).some(id => {
       const idStr = toIdStr(id);
-      return otherId ? idStr === otherId : idStr !== myId;
+      return isGroup ? idStr !== myId : (otherId ? idStr === otherId : idStr !== myId);
     });
     const isDelivered =
       !isRead &&
       (item.deliveredTo || []).some(id => {
         const idStr = toIdStr(id);
-        return otherId ? idStr === otherId : idStr !== myId;
+        return isGroup ? idStr !== myId : (otherId ? idStr === otherId : idStr !== myId);
       });
 
     // Grouping check: if same sender as previous message within 2 minutes
     const prevMsg = messages[index - 1];
     let isGrouped = false;
-    if (prevMsg) {
+    if (prevMsg && prevMsg.type !== 'system') {
       const prevSender = toIdStr(prevMsg.sender);
-      const currSender = toIdStr(item.sender);
-      const timeDiff = (new Date(item.createdAt) - new Date(prevMsg.createdAt)) / 1000 / 60; // in minutes
-      if (prevSender === currSender && timeDiff < 2) {
+      const timeDiff = (new Date(item.createdAt) - new Date(prevMsg.createdAt)) / 1000 / 60;
+      if (prevSender === senderIdStr && timeDiff < 2) {
         isGrouped = true;
       }
     }
@@ -395,6 +501,11 @@ export default function ChatScreen({ route, navigation }) {
         ? item.text
         : null;
 
+    const senderDisplayName = senderObj?.name || 'Student';
+    const senderRoll = senderObj?.rollNumber || '';
+    const senderAvatarUri = resolveMediaUrl(senderObj?.avatarUrl);
+    const senderColor = getSenderColor(senderIdStr);
+
     return (
       <Animated.View 
         entering={isMe ? FadeInRight.springify() : FadeInLeft.springify()}
@@ -404,7 +515,23 @@ export default function ChatScreen({ route, navigation }) {
           isGrouped && { marginTop: 2 }
         ]}
       >
-        <View style={{ maxWidth: '78%' }}>
+        {isGroup && !isMe && (
+          <View style={styles.groupMsgAvatarCol}>
+            {!isGrouped ? (
+              <View style={styles.groupMsgAvatar}>
+                {senderAvatarUri ? (
+                  <ExpoImage source={{ uri: senderAvatarUri }} style={styles.groupMsgAvatarImg} contentFit="cover" />
+                ) : (
+                  <Text style={styles.groupMsgAvatarText}>{senderDisplayName.charAt(0).toUpperCase()}</Text>
+                )}
+              </View>
+            ) : (
+              <View style={styles.groupMsgAvatarSpacer} />
+            )}
+          </View>
+        )}
+
+        <View style={{ maxWidth: isGroup && !isMe ? '76%' : '78%' }}>
           <View style={[
             styles.bubble, 
             isMe ? styles.myBubble : [
@@ -416,6 +543,11 @@ export default function ChatScreen({ route, navigation }) {
             ],
             isGrouped && (isMe ? styles.myGroupedBubble : styles.otherGroupedBubble)
           ]}>
+            {isGroup && !isMe && !isGrouped && (
+              <Text style={[styles.groupSenderLabel, { color: senderColor }]} numberOfLines={1}>
+                {senderDisplayName}{senderRoll ? ` • ${senderRoll}` : ''}
+              </Text>
+            )}
             {imageUrl ? (
               <TouchableOpacity
                 activeOpacity={0.9}
@@ -567,6 +699,20 @@ export default function ChatScreen({ route, navigation }) {
     ? resolveMediaUrl(recipientAvatar || recipientMsgAvatar)
     : null;
 
+  const resolvedGroupAvatar = isGroup && !headerAvatarError
+    ? resolveMediaUrl(conversation?.groupAvatar)
+    : null;
+  const headerTitleText = isGroup
+    ? (conversation?.groupName || 'Campus Group')
+    : (recipientName || 'Student Chat');
+  const groupMemberSummary = isGroup
+    ? (conversation?.participants || [])
+        .map((p) => (p?.name || '').split(' ')[0])
+        .filter(Boolean)
+        .slice(0, 4)
+        .join(', ') + ((conversation?.participants?.length || 0) > 4 ? ` +${conversation.participants.length - 4}` : '')
+    : null;
+
   const osShrink =
     keyboardHeight > 0 && baseContainerHeightRef.current > 0 && currentContainerHeight > 0
       ? Math.max(0, baseContainerHeightRef.current - currentContainerHeight)
@@ -606,12 +752,30 @@ export default function ChatScreen({ route, navigation }) {
         </TouchableOpacity>
         <TouchableOpacity
           style={styles.headerProfileBtn}
-          activeOpacity={recipientId ? 0.7 : 1}
-          disabled={!recipientId}
-          onPress={() => recipientId && navigation.navigate('UserProfile', { id: recipientId })}
+          activeOpacity={isGroup || recipientId ? 0.7 : 1}
+          disabled={!isGroup && !recipientId}
+          onPress={() => {
+            if (isGroup) {
+              navigation.navigate('GroupInfo', { conversationId, initialConversation: conversation });
+            } else if (recipientId) {
+              navigation.navigate('UserProfile', { id: recipientId });
+            }
+          }}
         >
-          <View style={styles.headerAvatar}>
-            {resolvedRecipientAvatar ? (
+          <View style={[styles.headerAvatar, isGroup && { backgroundColor: '#ECFDF5' }]}>
+            {isGroup ? (
+              resolvedGroupAvatar ? (
+                <ExpoImage
+                  source={{ uri: resolvedGroupAvatar }}
+                  style={styles.headerAvatarImg}
+                  contentFit="cover"
+                  transition={150}
+                  onError={() => setHeaderAvatarError(true)}
+                />
+              ) : (
+                <Ionicons name="people-outline" size={20} color="#059669" />
+              )
+            ) : resolvedRecipientAvatar ? (
               <ExpoImage
                 source={{ uri: resolvedRecipientAvatar }}
                 style={styles.headerAvatarImg}
@@ -627,22 +791,44 @@ export default function ChatScreen({ route, navigation }) {
           </View>
           <View style={styles.headerTitleContainer}>
             <Text style={[styles.headerTitle, { color: activeColors.text }]} numberOfLines={1}>
-              {recipientName || 'Student Chat'}
+              {headerTitleText}
             </Text>
-            {context?.subject && (
+            {isGroup && groupMemberSummary ? (
+              <Text style={[styles.headerSub, { color: activeColors.textSecondary }]} numberOfLines={1}>
+                {groupMemberSummary} · Tap for group info
+              </Text>
+            ) : context?.subject ? (
               <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 2 }}>
                 {renderContextIcon(context.module)}
                 <Text style={[styles.headerSub, { color: activeColors.textSecondary }]} numberOfLines={1}>
                   {context.subject}
                 </Text>
               </View>
-            )}
+            ) : null}
           </View>
         </TouchableOpacity>
-        <View style={{ width: 32 }} />
+        {isGroup ? (
+          <TouchableOpacity
+            style={styles.backBtn}
+            onPress={() => navigation.navigate('GroupInfo', { conversationId, initialConversation: conversation })}
+          >
+            <Feather name="info" size={20} color={activeColors.textSecondary} />
+          </TouchableOpacity>
+        ) : (
+          <View style={{ width: 32 }} />
+        )}
       </View>
 
-      {/* Module Context Chip Banner */}
+      {/* Module Context Chip Banner OR Outgoing Message Request Notice */}
+      {isOutgoingMessageRequest ? (
+        <View style={styles.outgoingReqBanner}>
+          <Feather name="clock" size={14} color="#1D4ED8" />
+          <Text style={styles.outgoingReqText}>
+            Message request sent — waiting for {recipientName || 'student'} to accept.
+          </Text>
+        </View>
+      ) : null}
+
       {context?.module && (
         <View style={styles.contextBanner}>
           <View style={styles.contextBadge}>
@@ -875,55 +1061,111 @@ export default function ChatScreen({ route, navigation }) {
           </View>
         )}
 
-        {/* Input Bar */}
-        <View
-          style={[
-            styles.inputBar,
-            {
-              backgroundColor: isDark ? activeColors.surfaceAlt : colors.surface,
-              borderTopColor: activeColors.border,
-              paddingBottom: Math.max(insets.bottom, 12) + 8,
-            }
-          ]}
-        >
-          <TouchableOpacity onPress={handleAttachImage} style={styles.attachBtn}>
-            <Feather name="image" size={20} color={activeColors.textSecondary} />
-          </TouchableOpacity>
-          
-          <TextInput
-            placeholder="Message"
-            value={inputText}
-            onChangeText={handleTextChange}
+        {/* Input Bar OR Admin-Only Locked Banner OR Incoming Message Request Action Card */}
+        {isIncomingMessageRequest ? (
+          <View
             style={[
-              styles.chatInput,
+              styles.msgRequestCard,
               {
-                backgroundColor: isDark ? '#0F172A' : '#F1F5F9',
-                color: activeColors.text,
-                borderColor: activeColors.border
+                backgroundColor: isDark ? activeColors.surfaceAlt : colors.surface,
+                borderTopColor: activeColors.border,
+                paddingBottom: Math.max(insets.bottom, 12) + 8,
               }
             ]}
-            multiline
-            maxHeight={110}
-            placeholderTextColor={isDark ? '#94A3B8' : '#64748B'}
-          />
-          
-          <TouchableOpacity 
-            style={[
-              styles.sendBtn,
-              (!inputText.trim() && !attachedImage) && {
-                backgroundColor: isDark ? '#334155' : colors.textSecondary
-              }
-            ]} 
-            onPress={handleSend}
-            disabled={(!inputText.trim() && !attachedImage) || sending}
           >
-            {sending ? (
-              <ActivityIndicator size="small" color="#fff" />
-            ) : (
-              <Feather name="send" size={16} color="#fff" />
-            )}
-          </TouchableOpacity>
-        </View>
+            <Text style={[styles.msgRequestTitle, { color: activeColors.text }]}>
+              {recipientName || 'This student'} wants to send you a message.
+            </Text>
+            <Text style={[styles.msgRequestSub, { color: activeColors.textSecondary }]}>
+              Accept to start chatting or add them as a friend from Profile.
+            </Text>
+            <View style={styles.msgRequestActions}>
+              <TouchableOpacity
+                style={[styles.msgReqDeclineBtn, actionLoading && { opacity: 0.6 }]}
+                onPress={handleDeclineMessageRequest}
+                disabled={actionLoading}
+              >
+                <Text style={styles.msgReqDeclineText}>Decline</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.msgReqAcceptBtn, actionLoading && { opacity: 0.6 }]}
+                onPress={handleAcceptMessageRequest}
+                disabled={actionLoading}
+              >
+                {actionLoading ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.msgReqAcceptText}>Accept</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        ) : isChatLockedForMe ? (
+          <View
+            style={[
+              styles.lockedChatBanner,
+              {
+                backgroundColor: isDark ? activeColors.surfaceAlt : '#F8FAFC',
+                borderTopColor: activeColors.border,
+                paddingBottom: Math.max(insets.bottom, 12) + 8,
+              }
+            ]}
+          >
+            <Feather name="lock" size={16} color={activeColors.textSecondary} />
+            <Text style={[styles.lockedChatText, { color: activeColors.textSecondary }]}>
+              Only admins can send messages in this group
+            </Text>
+          </View>
+        ) : (
+          <View
+            style={[
+              styles.inputBar,
+              {
+                backgroundColor: isDark ? activeColors.surfaceAlt : colors.surface,
+                borderTopColor: activeColors.border,
+                paddingBottom: Math.max(insets.bottom, 12) + 8,
+              }
+            ]}
+          >
+            <TouchableOpacity onPress={handleAttachImage} style={styles.attachBtn}>
+              <Feather name="image" size={20} color={activeColors.textSecondary} />
+            </TouchableOpacity>
+            
+            <TextInput
+              placeholder="Message"
+              value={inputText}
+              onChangeText={handleTextChange}
+              style={[
+                styles.chatInput,
+                {
+                  backgroundColor: isDark ? '#0F172A' : '#F1F5F9',
+                  color: activeColors.text,
+                  borderColor: activeColors.border
+                }
+              ]}
+              multiline
+              maxHeight={110}
+              placeholderTextColor={isDark ? '#94A3B8' : '#64748B'}
+            />
+            
+            <TouchableOpacity 
+              style={[
+                styles.sendBtn,
+                (!inputText.trim() && !attachedImage) && {
+                  backgroundColor: isDark ? '#334155' : colors.textSecondary
+                }
+              ]} 
+              onPress={handleSend}
+              disabled={(!inputText.trim() && !attachedImage) || sending}
+            >
+              {sending ? (
+                <ActivityIndicator size="small" color="#fff" />
+              ) : (
+                <Feather name="send" size={16} color="#fff" />
+              )}
+            </TouchableOpacity>
+          </View>
+        )}
       </KeyboardAvoidingView>
 
       {/* Full-Screen Image Preview Modal */}
@@ -1142,6 +1384,122 @@ const styles = StyleSheet.create({
   previewModalImage: {
     width: '100%',
     height: '82%',
+  },
+  systemEventRow: {
+    alignItems: 'center',
+    marginVertical: 10,
+  },
+  systemEventPill: {
+    backgroundColor: 'rgba(148, 163, 184, 0.2)',
+    paddingHorizontal: 14,
+    paddingVertical: 5,
+    borderRadius: radii.full,
+    maxWidth: '88%',
+  },
+  systemEventText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#64748B',
+    textAlign: 'center',
+  },
+  groupMsgAvatarCol: {
+    width: 30,
+    marginRight: 6,
+    justifyContent: 'flex-end',
+  },
+  groupMsgAvatar: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: '#DBEAFE',
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  groupMsgAvatarImg: { width: '100%', height: '100%' },
+  groupMsgAvatarText: { fontSize: 12, fontWeight: '800', color: '#1D4ED8' },
+  groupMsgAvatarSpacer: { width: 28, height: 1 },
+  groupSenderLabel: {
+    fontSize: 11,
+    fontWeight: '800',
+    marginBottom: 3,
+  },
+  lockedChatBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingTop: 14,
+    paddingHorizontal: 16,
+    borderTopWidth: 1,
+  },
+  lockedChatText: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  outgoingReqBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#EFF6FF',
+    borderBottomWidth: 1,
+    borderBottomColor: '#BFDBFE',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+  },
+  outgoingReqText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#1E3A8A',
+  },
+  msgRequestCard: {
+    borderTopWidth: 1,
+    paddingTop: 14,
+    paddingHorizontal: 16,
+  },
+  msgRequestTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+    textAlign: 'center',
+  },
+  msgRequestSub: {
+    fontSize: 12,
+    textAlign: 'center',
+    marginTop: 4,
+    marginBottom: 12,
+  },
+  msgRequestActions: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  msgReqDeclineBtn: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: radii.full,
+    borderWidth: 1.5,
+    borderColor: '#FECACA',
+    backgroundColor: '#FEF2F2',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  msgReqDeclineText: {
+    color: '#EF4444',
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  msgReqAcceptBtn: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: radii.full,
+    backgroundColor: '#10B981',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  msgReqAcceptText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '800',
   },
   sendBtnDisabled: { backgroundColor: colors.textSecondary },
 

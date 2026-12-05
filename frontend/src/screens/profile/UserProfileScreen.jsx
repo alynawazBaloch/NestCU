@@ -121,10 +121,11 @@ export default function UserProfileScreen({ route, navigation }) {
     }
 
     try {
-      const res = await api.post('/conversations', { recipientId: id });
-      const conversationId = res.data.conversation._id;
+      const res = await api.post('/conversations', { recipientId: id, contextType: 'general' });
+      const conv = res.data.conversation;
       navigation.navigate('Chat', {
-        conversationId,
+        conversationId: conv._id,
+        conversation: conv,
         recipientId: id,
         recipientName: profile?.name || 'Student'
       });

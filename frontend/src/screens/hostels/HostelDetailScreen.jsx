@@ -190,6 +190,8 @@ export default function HostelDetailScreen({ route, navigation }) {
     try {
       const res = await api.post('/conversations', {
         recipientId: roommate._id,
+        contextType: 'hostel',
+        contextTitle: hostel.name,
         context: {
           module: 'hostel',
           refId: hostel._id,
@@ -198,6 +200,7 @@ export default function HostelDetailScreen({ route, navigation }) {
       });
       navigation.navigate('Chat', {
         conversationId: res.data.conversation._id,
+        conversation: res.data.conversation,
         recipientId: roommate._id,
         recipientName: roommate.name,
         context: {
@@ -220,6 +223,8 @@ export default function HostelDetailScreen({ route, navigation }) {
     try {
       const res = await api.post('/conversations', {
         recipientId: ownerId,
+        contextType: 'hostel',
+        contextTitle: hostel.name,
         context: {
           module: 'hostel',
           refId: hostel._id,
@@ -228,6 +233,7 @@ export default function HostelDetailScreen({ route, navigation }) {
       });
       navigation.navigate('Chat', {
         conversationId: res.data.conversation._id,
+        conversation: res.data.conversation,
         recipientId: ownerId,
         recipientName: hostel.owner?.name || 'Hostel Owner',
         context: {

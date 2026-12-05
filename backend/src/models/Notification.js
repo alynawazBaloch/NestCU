@@ -25,7 +25,7 @@ const notificationSchema = new mongoose.Schema({
   },
   module: {
     type: String,
-    enum: ['rides', 'messages', 'books', 'tech', 'academic', 'hostels', 'announcements', 'admin', 'system', 'general'],
+    enum: ['rides', 'messages', 'friends', 'books', 'tech', 'academic', 'hostels', 'announcements', 'admin', 'system', 'general'],
     default: 'general'
   },
   actor: {

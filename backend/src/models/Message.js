@@ -11,6 +11,11 @@ const messageSchema = new mongoose.Schema({
     ref: 'User',
     required: true
   },
+  type: {
+    type: String,
+    enum: ['text', 'image', 'system'],
+    default: 'text'
+  },
   text: {
     type: String,
     default: '',

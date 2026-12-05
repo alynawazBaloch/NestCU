@@ -142,13 +142,17 @@ export default function BookDetailScreen({ route, navigation }) {
     try {
       const res = await api.post('/conversations', {
         recipientId: ownerId,
+        contextType: 'book',
+        contextTitle: book.title,
         context: {
           module: 'book',
-          refId: book._id
+          refId: book._id,
+          subject: book.title
         }
       });
       navigation.navigate('Chat', {
         conversationId: res.data.conversation._id,
+        conversation: res.data.conversation,
         recipientId: ownerId,
         recipientName: book.seller?.name || 'Seller',
         context: {

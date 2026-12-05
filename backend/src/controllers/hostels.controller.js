@@ -492,12 +492,21 @@ exports.requestHostelVisit = async (req, res, next) => {
           module: 'hostel',
           refId: hostel._id
         },
+        contextType: 'hostel',
+        contextTitle: hostel.name || 'Hostel Inquiry',
+        requestStatus: 'active',
+        requestedBy: null,
         unreadCounts: {
           [req.user._id.toString()]: 0,
           [hostel.owner._id.toString()]: 0
         }
       });
       await conversation.save();
+    } else if (conversation.requestStatus !== 'active') {
+      conversation.requestStatus = 'active';
+      conversation.requestedBy = null;
+      conversation.contextType = 'hostel';
+      conversation.contextTitle = hostel.name || conversation.contextTitle;
     }
 
     const messageText = `📅 VISIT REQUEST FOR ${hostel.name.toUpperCase()}\nPreferred Date: ${preferredDate || 'Flexible'}\nTime: ${preferredTime || 'Anytime'}${note ? `\nNote: ${note}` : ''}`;
