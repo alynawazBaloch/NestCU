@@ -126,6 +126,7 @@ export default function ChatScreen({ route, navigation }) {
   const initialScrolledRef = useRef(false);
 
   const [actionMessage, setActionMessage] = useState(null);
+  const [activeBubbleId, setActiveBubbleId] = useState(null);
   const [replyToMessage, setReplyToMessage] = useState(null);
   const [editingMessage, setEditingMessage] = useState(null);
   const [forwardMessage, setForwardMessage] = useState(null);
@@ -501,6 +502,7 @@ export default function ChatScreen({ route, navigation }) {
       return;
     }
     triggerHaptic('medium');
+    setActiveBubbleId(null);
     setActionMessage(msg);
   };
 
@@ -1134,6 +1136,30 @@ export default function ChatScreen({ route, navigation }) {
     }
 
     const canSwipeToReply = !isDeletedForEveryone && !item.isSending && !msgIdStr.startsWith('temp-');
+    const isSelectableBubble = !item.isSending && !msgIdStr.startsWith('temp-');
+    const showQuickMenuPill =
+      isSelectableBubble && (activeBubbleId === msgIdStr || toIdStr(actionMessage?._id) === msgIdStr);
+
+    const ellipsisTriggerBtn = showQuickMenuPill ? (
+      <TouchableOpacity
+        activeOpacity={0.75}
+        onPress={() => openMessageActions(item)}
+        style={[
+          styles.bubbleEllipsisBtn,
+          {
+            backgroundColor: isDark ? 'rgba(30, 41, 59, 0.92)' : '#F1F5F9',
+            borderColor: isDark ? 'rgba(148, 163, 184, 0.25)' : '#CBD5E1',
+          },
+        ]}
+        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+      >
+        <Ionicons
+          name="ellipsis-horizontal"
+          size={15}
+          color={isDark ? '#CBD5E1' : '#475569'}
+        />
+      </TouchableOpacity>
+    ) : null;
 
     return (
       <SwipeToReplyRow
@@ -1170,11 +1196,14 @@ export default function ChatScreen({ route, navigation }) {
             </View>
           )}
 
+          {isMe ? ellipsisTriggerBtn : null}
+
           <View style={{ maxWidth: isGroup && !isMe ? '76%' : '78%', position: 'relative' }}>
             {isDeletedForEveryone ? (
               <TouchableOpacity
                 activeOpacity={0.85}
-                delayLongPress={300}
+                delayLongPress={250}
+                onPress={() => isSelectableBubble && setActiveBubbleId((cur) => (cur === msgIdStr ? null : msgIdStr))}
                 onLongPress={() => openMessageActions(item)}
                 style={[
                   styles.deletedBubblePill,
@@ -1196,7 +1225,8 @@ export default function ChatScreen({ route, navigation }) {
             ) : (
               <TouchableOpacity
                 activeOpacity={0.94}
-                delayLongPress={300}
+                delayLongPress={250}
+                onPress={() => isSelectableBubble && setActiveBubbleId((cur) => (cur === msgIdStr ? null : msgIdStr))}
                 onLongPress={() => openMessageActions(item)}
                 style={[
                   styles.bubble,
@@ -1237,7 +1267,7 @@ export default function ChatScreen({ route, navigation }) {
                 {quotedMsg ? (
                   <TouchableOpacity
                     activeOpacity={0.75}
-                    delayLongPress={300}
+                    delayLongPress={250}
                     onLongPress={() => openMessageActions(item)}
                     onPress={() => scrollToOriginalMessage(quotedMsg._id)}
                     style={[
@@ -1282,6 +1312,9 @@ export default function ChatScreen({ route, navigation }) {
                     isMe={isMe}
                     isDark={isDark}
                     isSending={Boolean(item.isSending)}
+                    onPressBubble={() =>
+                      isSelectableBubble && setActiveBubbleId((cur) => (cur === msgIdStr ? null : msgIdStr))
+                    }
                     onLongPress={() => openMessageActions(item)}
                     timestamp={new Date(item.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                     tickIconName={tickIconName}
@@ -1292,7 +1325,7 @@ export default function ChatScreen({ route, navigation }) {
                     {imageUrl ? (
                       <TouchableOpacity
                         activeOpacity={0.9}
-                        delayLongPress={300}
+                        delayLongPress={250}
                         onLongPress={() => openMessageActions(item)}
                         onPress={() => setPreviewImageUrl(imageUrl)}
                       >
@@ -1384,6 +1417,8 @@ export default function ChatScreen({ route, navigation }) {
               </View>
             ) : null}
           </View>
+
+          {!isMe ? ellipsisTriggerBtn : null}
         </Animated.View>
       </SwipeToReplyRow>
     );
@@ -1857,6 +1892,9 @@ export default function ChatScreen({ route, navigation }) {
             renderItem={renderMessageItem}
             contentContainerStyle={styles.messagesList}
             keyboardShouldPersistTaps="handled"
+            onScrollBeginDrag={() => {
+              if (activeBubbleId) setActiveBubbleId(null);
+            }}
             onScrollToIndexFailed={({ index }) => {
               setTimeout(() => {
                 flatListRef.current?.scrollToIndex({ index, animated: true, viewPosition: 0.4 });
@@ -2287,7 +2325,16 @@ const styles = StyleSheet.create({
   loadingContainer: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   
   messagesList: { padding: spacing.base, paddingBottom: 20 },
-  messageRow: { flexDirection: 'row', width: '100%', marginTop: 8 },
+  messageRow: { flexDirection: 'row', alignItems: 'center', width: '100%', marginTop: 8 },
+  bubbleEllipsisBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginHorizontal: 6,
+  },
   myRow: { justifyContent: 'flex-end' },
   otherRow: { justifyContent: 'flex-start' },
   

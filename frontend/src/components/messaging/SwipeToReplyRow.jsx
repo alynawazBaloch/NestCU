@@ -32,7 +32,7 @@ export default function SwipeToReplyRow({
     () =>
       Gesture.Pan()
         .enabled(enabled)
-        .activeOffsetX([16, 999])
+        .activeOffsetX([20, 999])
         .failOffsetY([-12, 12])
         .onUpdate((e) => {
           const clamped = Math.max(0, Math.min(MAX_DRAG_X, e.translationX));

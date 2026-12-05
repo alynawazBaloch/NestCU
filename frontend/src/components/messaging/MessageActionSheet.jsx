@@ -11,6 +11,7 @@ import {
 import { BlurView } from 'expo-blur';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useTheme } from '../../context/ThemeContext';
 import { triggerHaptic } from '../../utils/haptics';
 
 const QUICK_EMOJIS = ['❤️', '👍', '😂', '😮', '😢', '🙏'];
@@ -40,7 +41,7 @@ export default function MessageActionSheet({
   isMe = false,
   isGroup = false,
   myId = '',
-  isDark = false,
+  isDark: isDarkProp,
   onClose,
   onSelectReaction,
   onReply,
@@ -51,6 +52,8 @@ export default function MessageActionSheet({
   onDeleteForMe,
   onDeleteForEveryone,
 }) {
+  const { isDark: themeIsDark } = useTheme();
+  const isDark = typeof isDarkProp === 'boolean' ? isDarkProp : themeIsDark;
   const insets = useSafeAreaInsets();
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 

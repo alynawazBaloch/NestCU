@@ -1647,7 +1647,14 @@ router.patch('/:id/messages/:messageId', protect, async (req, res, next) => {
     await syncConversationLastMessagePreview(conversation, message);
 
     const populated = await fetchPopulatedMessage(message._id);
-    const payload = { conversationId: conversation._id.toString(), message: populated };
+    const payload = {
+      conversationId: conversation._id.toString(),
+      messageId: message._id.toString(),
+      text: message.text,
+      edited: true,
+      editedAt: message.editedAt,
+      message: populated,
+    };
     emitToRoom(`conversation:${conversation._id}`, 'message:edited', payload);
     for (const pid of conversation.participants) {
       const pidStr = pid.toString();
@@ -1656,7 +1663,7 @@ router.patch('/:id/messages/:messageId', protect, async (req, res, next) => {
       }
     }
 
-    res.status(200).json({ message: populated });
+    res.status(200).json({ success: true, message: populated });
   } catch (err) {
     next(err);
   }
@@ -1694,7 +1701,12 @@ router.post('/:id/messages/:messageId/delete', protect, async (req, res, next) =
         { _id: message._id },
         { $addToSet: { deletedFor: req.user._id } }
       );
-      return res.status(200).json({ deletedMode: 'me', messageId: message._id.toString() });
+      return res.status(200).json({
+        success: true,
+        mode: 'me',
+        deletedMode: 'me',
+        messageId: message._id.toString(),
+      });
     }
 
     if (message.sender.toString() !== meStr) {
@@ -1728,7 +1740,7 @@ router.post('/:id/messages/:messageId/delete', protect, async (req, res, next) =
       }
     }
 
-    res.status(200).json({ deletedMode: 'everyone', ...payload });
+    res.status(200).json({ success: true, mode: 'everyone', deletedMode: 'everyone', ...payload });
   } catch (err) {
     next(err);
   }

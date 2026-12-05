@@ -65,6 +65,7 @@ export default function VoiceMessageBubble({
   tickIconName = 'checkmark',
   tickColor = 'rgba(226, 232, 240, 0.78)',
   onLongPress = null,
+  onPressBubble = null,
 }) {
   const resolvedUrl = resolveMediaUrl(audioUrl) || audioUrl;
   const bars = useMemo(() => normalizeWaveformBars(waveform, BAR_COUNT), [waveform]);
@@ -411,15 +412,16 @@ export default function VoiceMessageBubble({
   return (
     <TouchableOpacity
       activeOpacity={0.95}
-      delayLongPress={300}
+      delayLongPress={250}
+      onPress={onPressBubble || undefined}
       onLongPress={onLongPress || undefined}
-      disabled={!onLongPress}
+      disabled={!onLongPress && !onPressBubble}
       style={styles.container}
     >
       <View style={styles.topRow}>
         <TouchableOpacity
           activeOpacity={0.8}
-          delayLongPress={300}
+          delayLongPress={250}
           onLongPress={onLongPress || undefined}
           disabled={isSending || isLoadingAudio}
           onPress={ensureLoadedAndPlay}
@@ -439,7 +441,7 @@ export default function VoiceMessageBubble({
 
         <TouchableOpacity
           activeOpacity={0.9}
-          delayLongPress={300}
+          delayLongPress={250}
           onLongPress={onLongPress || undefined}
           style={styles.waveformTouch}
           onLayout={(e) => {
@@ -475,7 +477,7 @@ export default function VoiceMessageBubble({
           </Text>
           <TouchableOpacity
             activeOpacity={0.75}
-            delayLongPress={300}
+            delayLongPress={250}
             onLongPress={onLongPress || undefined}
             onPress={handleCycleSpeed}
             style={[styles.speedPill, { backgroundColor: speedPillBg }]}

@@ -12,6 +12,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { Image as ExpoImage } from 'expo-image';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useTheme } from '../../context/ThemeContext';
 import api, { resolveMediaUrl } from '../../utils/api';
 
 const formatInfoTimestamp = (dateVal) => {
@@ -35,10 +36,13 @@ export default function MessageInfoModal({
   conversationId,
   message,
   refreshTrigger = 0,
-  isDark = false,
-  colors = {},
+  isDark: isDarkProp,
+  colors: colorsProp,
   onClose,
 }) {
+  const { isDark: themeIsDark, colors: themeColors } = useTheme();
+  const isDark = typeof isDarkProp === 'boolean' ? isDarkProp : themeIsDark;
+  const colors = colorsProp || themeColors || {};
   const insets = useSafeAreaInsets();
   const [loading, setLoading] = useState(false);
   const [readByList, setReadByList] = useState([]);
