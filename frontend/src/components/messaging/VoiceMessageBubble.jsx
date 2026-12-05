@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { useState, useEffect, useRef, useMemo } from 'react';
 import {
   View,
   Text,
@@ -7,7 +7,7 @@ import {
   ActivityIndicator,
   Platform,
 } from 'react-native';
-import { Audio } from 'expo-av';
+import { createAudioPlayer, setAudioModeAsync } from 'expo-audio';
 import { Ionicons } from '@expo/vector-icons';
 import { resolveMediaUrl } from '../../utils/api';
 
@@ -68,14 +68,15 @@ export default function VoiceMessageBubble({
   const resolvedUrl = resolveMediaUrl(audioUrl) || audioUrl;
   const bars = useMemo(() => normalizeWaveformBars(waveform, BAR_COUNT), [waveform]);
 
-  const soundRef = useRef(null);
+  const playerRef = useRef(null);
+  const subscriptionRef = useRef(null);
   const waveformWidthRef = useRef(0);
   const isMountedRef = useRef(true);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isLoadingAudio, setIsLoadingAudio] = useState(false);
-  const [positionMs, setPositionMs] = useState(0);
-  const [durationMs, setDurationMs] = useState(Math.max(1000, Math.round((Number(duration) || 0) * 1000)));
+  const [positionSec, setPositionSec] = useState(0);
+  const [durationSec, setDurationSec] = useState(Math.max(1, Number(duration) || 0));
   const [speedIndex, setSpeedIndex] = useState(0);
 
   const playbackRate = SPEED_OPTIONS[speedIndex];
@@ -87,35 +88,55 @@ export default function VoiceMessageBubble({
       if (currentActiveController?.id === messageId) {
         currentActiveController = null;
       }
-      if (soundRef.current) {
-        soundRef.current.unloadAsync().catch(() => {});
-        soundRef.current = null;
+      if (subscriptionRef.current) {
+        try {
+          subscriptionRef.current.remove();
+        } catch {
+          // Ignore
+        }
+        subscriptionRef.current = null;
+      }
+      if (playerRef.current) {
+        try {
+          playerRef.current.pause();
+          playerRef.current.remove();
+        } catch {
+          // Ignore cleanup errors
+        }
+        playerRef.current = null;
       }
     };
   }, [messageId]);
 
   useEffect(() => {
-    if (duration > 0 && positionMs === 0) {
-      setDurationMs(Math.max(1000, Math.round(duration * 1000)));
+    if (duration > 0 && positionSec === 0) {
+      setDurationSec(Math.max(1, Number(duration) || 0));
     }
-  }, [duration, positionMs]);
+  }, [duration, positionSec]);
 
   const handlePlaybackStatus = (status) => {
     if (!isMountedRef.current || !status) return;
-    if (!status.isLoaded) return;
 
-    if (typeof status.durationMillis === 'number' && status.durationMillis > 0) {
-      setDurationMs(status.durationMillis);
+    if (typeof status.duration === 'number' && status.duration > 0) {
+      setDurationSec(status.duration);
     }
-    if (typeof status.positionMillis === 'number') {
-      setPositionMs(status.positionMillis);
+    if (typeof status.currentTime === 'number') {
+      setPositionSec(status.currentTime);
     }
-    setIsPlaying(Boolean(status.isPlaying));
+    setIsPlaying(Boolean(status.playing));
+
+    if (status.isLoaded && !status.isBuffering) {
+      setIsLoadingAudio(false);
+    }
 
     if (status.didJustFinish) {
       setIsPlaying(false);
-      setPositionMs(0);
-      soundRef.current?.setPositionAsync(0).catch(() => {});
+      setPositionSec(0);
+      try {
+        playerRef.current?.seekTo?.(0);
+      } catch {
+        // Ignore seek reset error
+      }
       if (currentActiveController?.id === messageId) {
         currentActiveController = null;
       }
@@ -123,9 +144,9 @@ export default function VoiceMessageBubble({
   };
 
   const pauseThis = async () => {
-    if (soundRef.current) {
+    if (playerRef.current) {
       try {
-        await soundRef.current.pauseAsync();
+        playerRef.current.pause();
       } catch {
         // Ignore pause errors
       }
@@ -146,35 +167,30 @@ export default function VoiceMessageBubble({
       }
     }
 
-    if (!soundRef.current) {
+    if (!playerRef.current) {
       setIsLoadingAudio(true);
       try {
-        await Audio.setAudioModeAsync({
-          allowsRecordingIOS: false,
-          playsInSilentModeIOS: true,
-          staysActiveInBackground: false,
-          shouldDuckAndroid: true,
+        await setAudioModeAsync({
+          allowsRecording: false,
+          playsInSilentMode: true,
+          shouldPlayInBackground: false,
+          interruptionMode: 'doNotMix',
         });
-        const { sound } = await Audio.Sound.createAsync(
-          { uri: resolvedUrl },
-          {
-            shouldPlay: true,
-            rate: playbackRate,
-            shouldCorrectPitch: true,
-            progressUpdateIntervalMillis: 60,
-          },
-          handlePlaybackStatus
-        );
+
+        const player = createAudioPlayer(resolvedUrl, { updateInterval: 70 });
         if (!isMountedRef.current) {
-          await sound.unloadAsync().catch(() => {});
+          player.remove();
           return;
         }
-        soundRef.current = sound;
+        playerRef.current = player;
+        subscriptionRef.current = player.addListener('playbackStatusUpdate', handlePlaybackStatus);
+        player.setPlaybackRate(playbackRate, 'high');
+        player.play();
         currentActiveController = { id: messageId, pause: pauseThis };
         setIsPlaying(true);
+        setIsLoadingAudio(false);
       } catch (err) {
         console.warn('Voice note playback failed:', err?.message || err);
-      } finally {
         if (isMountedRef.current) {
           setIsLoadingAudio(false);
         }
@@ -183,36 +199,35 @@ export default function VoiceMessageBubble({
     }
 
     try {
-      const status = await soundRef.current.getStatusAsync();
-      if (status.isLoaded) {
-        if (status.isPlaying) {
-          await soundRef.current.pauseAsync();
-          setIsPlaying(false);
-          if (currentActiveController?.id === messageId) {
-            currentActiveController = null;
-          }
-        } else {
-          if (status.positionMillis >= (status.durationMillis || durationMs) - 120) {
-            await soundRef.current.setPositionAsync(0);
-          }
-          await soundRef.current.setRateAsync(playbackRate, true);
-          await soundRef.current.playAsync();
-          currentActiveController = { id: messageId, pause: pauseThis };
-          setIsPlaying(true);
+      const player = playerRef.current;
+      if (player.playing) {
+        player.pause();
+        setIsPlaying(false);
+        if (currentActiveController?.id === messageId) {
+          currentActiveController = null;
         }
+      } else {
+        const effectiveDur = player.duration > 0 ? player.duration : durationSec;
+        if (player.currentTime >= effectiveDur - 0.15) {
+          await player.seekTo(0);
+        }
+        player.setPlaybackRate(playbackRate, 'high');
+        player.play();
+        currentActiveController = { id: messageId, pause: pauseThis };
+        setIsPlaying(true);
       }
     } catch (err) {
       console.warn('Toggle voice playback error:', err?.message || err);
     }
   };
 
-  const handleCycleSpeed = async () => {
+  const handleCycleSpeed = () => {
     const nextIdx = (speedIndex + 1) % SPEED_OPTIONS.length;
     const nextRate = SPEED_OPTIONS[nextIdx];
     setSpeedIndex(nextIdx);
-    if (soundRef.current) {
+    if (playerRef.current) {
       try {
-        await soundRef.current.setRateAsync(nextRate, true);
+        playerRef.current.setPlaybackRate(nextRate, 'high');
       } catch {
         // Ignore rate error before load
       }
@@ -223,21 +238,21 @@ export default function VoiceMessageBubble({
     if (isSending || !waveformWidthRef.current) return;
     const x = evt?.nativeEvent?.locationX ?? 0;
     const ratio = Math.max(0, Math.min(1, x / waveformWidthRef.current));
-    const targetMs = Math.round(ratio * durationMs);
-    setPositionMs(targetMs);
-    if (soundRef.current) {
+    const targetSec = ratio * durationSec;
+    setPositionSec(targetSec);
+    if (playerRef.current) {
       try {
-        await soundRef.current.setPositionAsync(targetMs);
+        await playerRef.current.seekTo(targetSec);
       } catch {
         // Ignore seek errors
       }
     }
   };
 
-  const progress = durationMs > 0 ? Math.max(0, Math.min(1, positionMs / durationMs)) : 0;
-  const displaySeconds = isPlaying || positionMs > 0
-    ? Math.max(0, Math.round((durationMs - positionMs) / 1000))
-    : Math.max(0, Math.round(duration || durationMs / 1000));
+  const progress = durationSec > 0 ? Math.max(0, Math.min(1, positionSec / durationSec)) : 0;
+  const displaySeconds = isPlaying || positionSec > 0
+    ? Math.max(0, Math.round(durationSec - positionSec))
+    : Math.max(0, Math.round(duration || durationSec));
 
   const iosBlue = isDark ? '#0A84FF' : '#007AFF';
   const playCircleBg = isMe

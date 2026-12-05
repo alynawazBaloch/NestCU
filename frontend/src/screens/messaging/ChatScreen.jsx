@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -18,7 +18,13 @@ import {
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Audio } from 'expo-av';
+import {
+  useAudioRecorder,
+  useAudioRecorderState,
+  RecordingPresets,
+  requestRecordingPermissionsAsync,
+  setAudioModeAsync,
+} from 'expo-audio';
 import Animated, {
   FadeInRight,
   FadeInLeft,
@@ -42,6 +48,10 @@ import GlassCard from '../../components/glass/GlassCard';
 import VoiceMessageBubble, { stopAllVoicePlayback } from '../../components/messaging/VoiceMessageBubble';
 
 const CAMPUS_MEETUP_POINTS = ['Library', 'Main Cafeteria', 'Admin Block Lobby', 'Student Center'];
+const VOICE_RECORDING_OPTIONS = {
+  ...RecordingPresets.HIGH_QUALITY,
+  isMeteringEnabled: true,
+};
 const GROUP_SENDER_COLORS = ['#2563EB', '#059669', '#D97706', '#7C3AED', '#DB2777', '#0891B2'];
 const toIdStr = (val) => (val?._id || val)?.toString() || '';
 const getSenderColor = (idStr) => {
@@ -69,12 +79,16 @@ export default function ChatScreen({ route, navigation }) {
   const [previewImageUrl, setPreviewImageUrl] = useState(null);
   const [headerAvatarError, setHeaderAvatarError] = useState(false);
 
-  // Voice Note Recording State
+  // Voice Note Recording State (SDK 58 expo-audio)
+  const audioRecorder = useAudioRecorder(VOICE_RECORDING_OPTIONS);
+  const recorderState = useAudioRecorderState(audioRecorder, 90);
+  const audioRecorderRef = useRef(audioRecorder);
+  audioRecorderRef.current = audioRecorder;
+
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [meterBars, setMeterBars] = useState(() => new Array(22).fill(0.24));
   const [sendingVoice, setSendingVoice] = useState(false);
-  const recordingRef = useRef(null);
   const recordingTimerRef = useRef(null);
   const recordingStartMsRef = useRef(0);
   const waveformSamplesRef = useRef([]);
@@ -139,13 +153,26 @@ export default function ChatScreen({ route, navigation }) {
         recordingTimerRef.current = null;
       }
       cancelAnimation(recordDotOpacity);
-      if (recordingRef.current) {
-        recordingRef.current.stopAndUnloadAsync().catch(() => {});
-        recordingRef.current = null;
+      try {
+        if (audioRecorderRef.current?.isRecording) {
+          audioRecorderRef.current.stop().catch(() => {});
+        }
+      } catch {
+        // Ignore cleanup errors
       }
       stopAllVoicePlayback();
     };
   }, []);
+
+  useEffect(() => {
+    if (!isRecording) return;
+    if (typeof recorderState?.metering === 'number') {
+      const db = recorderState.metering;
+      const normalized = Math.max(0.18, Math.min(1, (db + 55) / 50));
+      waveformSamplesRef.current.push(Number(normalized.toFixed(3)));
+      setMeterBars((prev) => [...prev.slice(1), normalized]);
+    }
+  }, [isRecording, recorderState?.metering, recorderState?.durationMillis]);
 
   const fetchActiveOffer = async () => {
     if (context?.module === 'tech' && context?.refId) {
@@ -488,30 +515,28 @@ export default function ChatScreen({ route, navigation }) {
     cancelAnimation(recordDotOpacity);
     recordDotOpacity.value = 1;
 
-    const activeRec = recordingRef.current;
-    recordingRef.current = null;
     setIsRecording(false);
     setRecordingSeconds(0);
     setMeterBars(new Array(22).fill(0.24));
 
     let uri = null;
-    if (activeRec) {
-      try {
-        await activeRec.stopAndUnloadAsync();
-        if (keepUri) {
-          uri = activeRec.getURI();
-        }
-      } catch (e) {
-        if (keepUri) {
-          try {
-            uri = activeRec.getURI();
-          } catch {
-            uri = null;
-          }
+    try {
+      if (audioRecorder.isRecording) {
+        await audioRecorder.stop();
+      }
+      if (keepUri) {
+        uri = audioRecorder.uri || recorderState?.url || null;
+      }
+    } catch {
+      if (keepUri) {
+        try {
+          uri = audioRecorder.uri || recorderState?.url || null;
+        } catch {
+          uri = null;
         }
       }
     }
-    Audio.setAudioModeAsync({ allowsRecordingIOS: false, playsInSilentModeIOS: true }).catch(() => {});
+    setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }).catch(() => {});
     return uri;
   };
 
@@ -519,7 +544,7 @@ export default function ChatScreen({ route, navigation }) {
     if (isRecording || sendingVoice) return;
     try {
       await stopAllVoicePlayback();
-      const permission = await Audio.requestPermissionsAsync();
+      const permission = await requestRecordingPermissionsAsync();
       if (!permission?.granted) {
         Alert.alert(
           'Microphone Access Needed',
@@ -532,31 +557,15 @@ export default function ChatScreen({ route, navigation }) {
         return;
       }
 
-      await Audio.setAudioModeAsync({
-        allowsRecordingIOS: true,
-        playsInSilentModeIOS: true,
-        staysActiveInBackground: false,
-        shouldDuckAndroid: true,
+      await setAudioModeAsync({
+        allowsRecording: true,
+        playsInSilentMode: true,
+        shouldPlayInBackground: false,
       });
 
-      const recordingOptions = {
-        ...Audio.RecordingOptionsPresets.HIGH_QUALITY,
-        isMeteringEnabled: true,
-      };
+      await audioRecorder.prepareToRecordAsync();
+      audioRecorder.record();
 
-      const { recording } = await Audio.Recording.createAsync(
-        recordingOptions,
-        (status) => {
-          if (!status?.isRecording) return;
-          const db = typeof status.metering === 'number' ? status.metering : -42;
-          const normalized = Math.max(0.18, Math.min(1, (db + 55) / 50));
-          waveformSamplesRef.current.push(Number(normalized.toFixed(3)));
-          setMeterBars((prev) => [...prev.slice(1), normalized]);
-        },
-        90
-      );
-
-      recordingRef.current = recording;
       waveformSamplesRef.current = [];
       recordingStartMsRef.current = Date.now();
       setRecordingSeconds(0);

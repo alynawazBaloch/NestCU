@@ -70,9 +70,10 @@ export default {
         }
       ],
       [
-        "expo-av",
+        "expo-audio",
         {
-          microphonePermission: "NestCU needs microphone access to record and send voice notes in chat."
+          microphonePermission: "NestCU needs microphone access to record and send voice notes in chat.",
+          enableBackgroundPlayback: false
         }
       ],
       [
