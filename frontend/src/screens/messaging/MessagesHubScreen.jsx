@@ -16,7 +16,7 @@ import { Feather, Ionicons } from '@expo/vector-icons';
 import { Image as ExpoImage } from 'expo-image';
 import { colors, spacing, typography, radii } from '../../theme';
 import api, { resolveMediaUrl } from '../../utils/api';
-import { fetchWithCache } from '../../utils/queryCache';
+import { fetchWithCache, invalidateCache } from '../../utils/queryCache';
 import { useAuthStore } from '../../store/authStore';
 import { useSocket } from '../../context/SocketContext';
 import { useTabBarScroll } from '../../context/TabBarScrollContext';
@@ -31,8 +31,10 @@ export default function MessagesHubScreen({ navigation }) {
   const [loading, setLoading] = useState(true);
   const [conversations, setConversations] = useState([]);
   const [search, setSearch] = useState('');
-  const [activeFilter, setActiveFilter] = useState('all'); // 'all' | 'direct' | 'groups'
+  const [activeFilter, setActiveFilter] = useState('all'); // 'all' | 'direct' | 'groups' | 'requests'
   const [pendingRequestsCount, setPendingRequestsCount] = useState(0);
+  const [groupInvites, setGroupInvites] = useState([]);
+  const [busyInviteId, setBusyInviteId] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
   const [failedAvatars, setFailedAvatars] = useState({});
 
@@ -81,16 +83,27 @@ export default function MessagesHubScreen({ navigation }) {
     }
   };
 
+  const fetchGroupInvites = async () => {
+    try {
+      const res = await api.get('/conversations/group-invites');
+      setGroupInvites(Array.isArray(res.data?.invites) ? res.data.invites : []);
+    } catch {
+      // Non-blocking group invite sync
+    }
+  };
+
   useEffect(() => {
     if (isFocused) {
       fetchConversations();
       fetchPendingFriendCount();
+      fetchGroupInvites();
     }
   }, [isFocused]);
 
   useEffect(() => {
     fetchConversations();
     fetchPendingFriendCount();
+    fetchGroupInvites();
 
     // Listen to real-time message events to update preview
     const handleNewMessage = (msg) => {
@@ -128,8 +141,12 @@ export default function MessagesHubScreen({ navigation }) {
       });
     };
 
-    const handleGroupOrConvChange = () => fetchConversations();
+    const handleGroupOrConvChange = () => {
+      fetchConversations();
+      fetchGroupInvites();
+    };
     const handleFriendUpdate = () => fetchPendingFriendCount();
+    const handleGroupInviteChange = () => fetchGroupInvites();
 
     on('message:new', handleNewMessage);
     on('conversation:new', handleGroupOrConvChange);
@@ -138,6 +155,10 @@ export default function MessagesHubScreen({ navigation }) {
     on('group:updated', handleGroupOrConvChange);
     on('group:removed', handleGroupOrConvChange);
     on('group:deleted', handleGroupOrConvChange);
+    on('group:invite', handleGroupInviteChange);
+    on('group:invite_accepted', handleGroupOrConvChange);
+    on('group:invite_rejected', handleGroupInviteChange);
+    on('group:invite_cancelled', handleGroupInviteChange);
     on('friend:request', handleFriendUpdate);
     on('friend:accepted', handleFriendUpdate);
 
@@ -149,6 +170,10 @@ export default function MessagesHubScreen({ navigation }) {
       off('group:updated', handleGroupOrConvChange);
       off('group:removed', handleGroupOrConvChange);
       off('group:deleted', handleGroupOrConvChange);
+      off('group:invite', handleGroupInviteChange);
+      off('group:invite_accepted', handleGroupOrConvChange);
+      off('group:invite_rejected', handleGroupInviteChange);
+      off('group:invite_cancelled', handleGroupInviteChange);
       off('friend:request', handleFriendUpdate);
       off('friend:accepted', handleFriendUpdate);
     };
@@ -157,6 +182,43 @@ export default function MessagesHubScreen({ navigation }) {
   const onRefresh = () => {
     setRefreshing(true);
     fetchConversations();
+    fetchPendingFriendCount();
+    fetchGroupInvites();
+  };
+
+  const handleAcceptGroupInvite = async (invite) => {
+    if (!invite?._id || busyInviteId) return;
+    setBusyInviteId(invite._id);
+    try {
+      const res = await api.post(`/conversations/group-invites/${invite._id}/accept`);
+      setGroupInvites((prev) => prev.filter((item) => item._id !== invite._id));
+      invalidateCache('conversations:list');
+      fetchConversations();
+      const conv = res.data?.conversation;
+      if (conv?._id) {
+        navigation.navigate('Chat', {
+          conversationId: conv._id,
+          conversation: conv,
+        });
+      }
+    } catch (err) {
+      Alert.alert('Error', err.response?.data?.error || 'Could not accept group invitation.');
+    } finally {
+      setBusyInviteId(null);
+    }
+  };
+
+  const handleRejectGroupInvite = async (invite) => {
+    if (!invite?._id || busyInviteId) return;
+    setBusyInviteId(invite._id);
+    try {
+      await api.post(`/conversations/group-invites/${invite._id}/reject`);
+      setGroupInvites((prev) => prev.filter((item) => item._id !== invite._id));
+    } catch (err) {
+      Alert.alert('Error', err.response?.data?.error || 'Could not reject group invitation.');
+    } finally {
+      setBusyInviteId(null);
+    }
   };
 
   const handleDelete = (convId) => {
@@ -221,6 +283,7 @@ export default function MessagesHubScreen({ navigation }) {
     return !conv?.isGroup && conv?.requestStatus === 'pending' && Boolean(reqBy) && reqBy === myIdStr;
   };
   const incomingMsgRequestsCount = conversations.filter(isIncomingMsgRequest).length;
+  const totalRequestsCount = incomingMsgRequestsCount + groupInvites.length;
 
   const getContextBadgeLabel = (mod) => {
     switch (mod) {
@@ -494,8 +557,8 @@ export default function MessagesHubScreen({ navigation }) {
             { key: 'groups', label: 'Groups' },
             {
               key: 'requests',
-              label: incomingMsgRequestsCount > 0 ? `Requests (${incomingMsgRequestsCount})` : 'Requests',
-              badge: incomingMsgRequestsCount,
+              label: totalRequestsCount > 0 ? `Requests (${totalRequestsCount})` : 'Requests',
+              badge: totalRequestsCount,
             },
           ].map((f) => (
             <TouchableOpacity
@@ -525,18 +588,90 @@ export default function MessagesHubScreen({ navigation }) {
           onScroll={handleTabBarScroll}
           scrollEventThrottle={16}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
+          ListHeaderComponent={
+            activeFilter === 'requests' && groupInvites.length > 0 ? (
+              <View style={styles.invitesHeaderWrap}>
+                <Text style={styles.requestsSectionLabel}>
+                  GROUP INVITATIONS ({groupInvites.length})
+                </Text>
+                {groupInvites.map((inv) => {
+                  const grp = inv.conversation || {};
+                  const inviter = inv.invitedBy || {};
+                  const memberCount = Array.isArray(grp.participants) ? grp.participants.length : 1;
+                  const grpAvatarUri = resolveMediaUrl(grp.groupAvatar);
+                  const isBusy = busyInviteId === inv._id;
+
+                  return (
+                    <View key={inv._id} style={styles.groupInviteCard}>
+                      <View style={styles.groupInviteTop}>
+                        <View style={[styles.avatar, { backgroundColor: '#ECFDF5', width: 46, height: 46 }]}>
+                          {grpAvatarUri ? (
+                            <ExpoImage source={{ uri: grpAvatarUri }} style={styles.avatarImage} contentFit="cover" />
+                          ) : (
+                            <Ionicons name="people-outline" size={22} color="#059669" />
+                          )}
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.groupInviteTitle} numberOfLines={1}>
+                            {grp.groupName || 'Campus Group'}
+                          </Text>
+                          <Text style={styles.groupInviteMeta}>
+                            Invited by {inviter.name || 'A friend'}
+                            {inviter.rollNumber ? ` (${inviter.rollNumber})` : ''} · {memberCount} member{memberCount === 1 ? '' : 's'}
+                          </Text>
+                          {grp.groupDescription ? (
+                            <Text style={styles.groupInviteDesc} numberOfLines={2}>
+                              {grp.groupDescription}
+                            </Text>
+                          ) : null}
+                        </View>
+                      </View>
+
+                      <View style={styles.groupInviteActions}>
+                        <TouchableOpacity
+                          style={[styles.acceptInviteBtn, isBusy && { opacity: 0.65 }]}
+                          onPress={() => handleAcceptGroupInvite(inv)}
+                          disabled={isBusy}
+                          activeOpacity={0.85}
+                        >
+                          <Feather name="check" size={14} color="#FFFFFF" />
+                          <Text style={styles.acceptInviteText}>{isBusy ? 'Joining...' : 'Accept'}</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={[styles.rejectInviteBtn, isBusy && { opacity: 0.65 }]}
+                          onPress={() => handleRejectGroupInvite(inv)}
+                          disabled={isBusy}
+                          activeOpacity={0.85}
+                        >
+                          <Feather name="x" size={14} color="#DC2626" />
+                          <Text style={styles.rejectInviteText}>Reject</Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  );
+                })}
+                {filteredConversations.length > 0 && (
+                  <Text style={[styles.requestsSectionLabel, { marginTop: 10 }]}>
+                    DIRECT MESSAGE REQUESTS ({filteredConversations.length})
+                  </Text>
+                )}
+              </View>
+            ) : null
+          }
           ListEmptyComponent={
-            <View style={styles.emptyContainer}>
-              <Feather name="message-square" size={48} color={colors.textTertiary} />
-              <Text style={styles.emptyTitle}>
-                {activeFilter === 'requests' ? 'No Message Requests' : 'No Conversations'}
-              </Text>
-              <Text style={styles.emptySubtitle}>
-                {activeFilter === 'requests'
-                  ? 'Non-friend direct message requests appear here for your approval.'
-                  : 'Start a chat from listings, Friends, or Find People!'}
-              </Text>
-            </View>
+            activeFilter === 'requests' && groupInvites.length > 0 ? null : (
+              <View style={styles.emptyContainer}>
+                <Feather name="message-square" size={48} color={colors.textTertiary} />
+                <Text style={styles.emptyTitle}>
+                  {activeFilter === 'requests' ? 'No Requests' : 'No Conversations'}
+                </Text>
+                <Text style={styles.emptySubtitle}>
+                  {activeFilter === 'requests'
+                    ? 'Group invitations and non-friend message requests appear here for your approval.'
+                    : 'Start a chat from listings, Friends, or Find People!'}
+                </Text>
+              </View>
+            )
           }
         />
       )}
@@ -714,5 +849,50 @@ const styles = StyleSheet.create({
 
   emptyContainer: { padding: spacing.xxl, alignItems: 'center', justifyContent: 'center', marginTop: 80 },
   emptyTitle: { ...typography.h3, color: colors.text, fontWeight: '700', marginTop: spacing.base },
-  emptySubtitle: { ...typography.body, color: colors.textSecondary, textAlign: 'center', marginTop: spacing.sm }
+  emptySubtitle: { ...typography.body, color: colors.textSecondary, textAlign: 'center', marginTop: spacing.sm },
+  invitesHeaderWrap: { paddingHorizontal: spacing.base, paddingTop: 10, paddingBottom: 4 },
+  requestsSectionLabel: {
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 0.7,
+    color: '#64748B',
+    marginBottom: 8,
+  },
+  groupInviteCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    padding: 14,
+    marginBottom: 10,
+  },
+  groupInviteTop: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  groupInviteTitle: { fontSize: 15, fontWeight: '800', color: '#0F172A' },
+  groupInviteMeta: { fontSize: 12, fontWeight: '600', color: '#475569', marginTop: 2 },
+  groupInviteDesc: { fontSize: 12, color: '#64748B', marginTop: 4, lineHeight: 17 },
+  groupInviteActions: { flexDirection: 'row', gap: 10, marginTop: 12 },
+  acceptInviteBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#059669',
+    paddingVertical: 9,
+    borderRadius: radii.full,
+  },
+  acceptInviteText: { color: '#FFFFFF', fontSize: 13, fontWeight: '800' },
+  rejectInviteBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    paddingVertical: 9,
+    borderRadius: radii.full,
+  },
+  rejectInviteText: { color: '#DC2626', fontSize: 13, fontWeight: '800' },
 });

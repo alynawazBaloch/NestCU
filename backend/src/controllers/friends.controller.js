@@ -44,6 +44,8 @@ exports.searchPeers = async (req, res, next) => {
     const filter = {
       _id: { $ne: meId, $nin: blockedByMeIds },
       status: 'active',
+      role: { $ne: 'system' },
+      email: { $not: /(keepalive|regression|playwright|teststudent|johndoe)/i },
       blockedUsers: { $ne: meId },
     };
 

@@ -4,6 +4,7 @@ const mongoose = require('mongoose');
 const { protect } = require('../middleware/auth.middleware');
 const upload = require('../middleware/upload.middleware');
 const Conversation = require('../models/Conversation');
+const GroupInvite = require('../models/GroupInvite');
 const Message = require('../models/Message');
 const User = require('../models/User');
 const { emitToRoom, emitToUser, isUserOnline, isUserInRoom } = require('../services/socket.service');
@@ -67,9 +68,41 @@ const isGroupAdmin = (conversation, userId) => {
 const populateConversation = (id) =>
   Conversation.findById(id)
     .populate('participants', PART_FIELDS)
-    .populate('admins', 'name rollNumber avatarUrl')
-    .populate('createdBy', 'name rollNumber avatarUrl')
+    .populate('admins', 'name rollNumber email avatarUrl')
+    .populate('createdBy', 'name rollNumber email avatarUrl')
     .populate('lastMessage.sender', 'name rollNumber');
+
+const attachPendingInvites = async (convObj) => {
+  if (!convObj || !convObj.isGroup) return convObj;
+  const invites = await GroupInvite.find({
+    conversation: convObj._id,
+    status: 'pending',
+  })
+    .populate('invitedUser', PART_FIELDS)
+    .populate('invitedBy', 'name rollNumber email avatarUrl')
+    .sort({ createdAt: -1 })
+    .lean();
+
+  const pendingInvites = invites
+    .filter((inv) => inv.invitedUser)
+    .map((inv) => ({
+      ...inv,
+      invitedUser: {
+        ...inv.invitedUser,
+        rollNumber: extractRollNumber(inv.invitedUser),
+      },
+      invitedBy: inv.invitedBy
+        ? { ...inv.invitedBy, rollNumber: extractRollNumber(inv.invitedBy) }
+        : null,
+    }));
+
+  return { ...convObj, pendingInvites };
+};
+
+const getEnrichedGroupWithInvites = async (conversationId) => {
+  const populated = enrichConversationUsers(await populateConversation(conversationId));
+  return attachPendingInvites(populated);
+};
 
 const parseMemberIds = (raw) => {
   let list = [];
@@ -141,13 +174,164 @@ router.get('/', protect, async (req, res, next) => {
       .filter((c) => !(c.requestStatus === 'declined' && (!c.requestedBy || c.requestedBy.toString() !== meStr)))
       .map(enrichConversationUsers);
 
-    res.status(200).json({ conversations: visibleConversations });
+    const seenDirectByPeer = new Map();
+    const dedupedConversations = [];
+    for (const c of visibleConversations) {
+      if (c.isGroup) {
+        dedupedConversations.push(c);
+        continue;
+      }
+      const other = (c.participants || []).find((p) => (p?._id || p)?.toString() !== meStr);
+      const otherId = (other?._id || other)?.toString();
+      if (!otherId) {
+        dedupedConversations.push(c);
+        continue;
+      }
+      const existingIdx = seenDirectByPeer.get(otherId);
+      if (existingIdx === undefined) {
+        seenDirectByPeer.set(otherId, dedupedConversations.length);
+        dedupedConversations.push(c);
+      } else if (dedupedConversations[existingIdx].requestStatus !== 'active' && c.requestStatus === 'active') {
+        dedupedConversations[existingIdx] = c;
+      }
+    }
+
+    res.status(200).json({ conversations: dedupedConversations });
   } catch (err) {
     next(err);
   }
 });
 
-// POST /api/conversations/groups - Create WhatsApp-style Group Chat (unlimited members)
+// GET /api/conversations/group-invites - Pending group invitations for the logged-in user
+router.get('/group-invites', protect, async (req, res, next) => {
+  try {
+    const rawInvites = await GroupInvite.find({
+      invitedUser: req.user._id,
+      status: 'pending',
+    })
+      .populate('conversation', 'groupName groupDescription groupAvatar participants admins isGroup isActive isDeleted')
+      .populate('invitedBy', 'name rollNumber email avatarUrl')
+      .sort({ createdAt: -1 })
+      .lean();
+
+    const invites = rawInvites
+      .filter((inv) => inv.conversation && inv.conversation.isGroup && inv.conversation.isActive !== false && !inv.conversation.isDeleted)
+      .map((inv) => ({
+        ...inv,
+        invitedBy: inv.invitedBy
+          ? { ...inv.invitedBy, rollNumber: extractRollNumber(inv.invitedBy) }
+          : null,
+      }));
+
+    res.status(200).json({ invites });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/conversations/group-invites/:inviteId/accept - Accept a pending group invite
+router.post('/group-invites/:inviteId/accept', protect, async (req, res, next) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.inviteId)) {
+      return res.status(404).json({ error: 'Invitation not found.' });
+    }
+    const invite = await GroupInvite.findById(req.params.inviteId);
+    if (!invite) {
+      return res.status(404).json({ error: 'Invitation not found.' });
+    }
+    if (invite.invitedUser.toString() !== req.user._id.toString()) {
+      return res.status(403).json({ error: 'You are not authorized to accept this invitation.' });
+    }
+    if (invite.status !== 'pending') {
+      return res.status(400).json({ error: 'This invitation is no longer pending.' });
+    }
+
+    const conversation = await Conversation.findById(invite.conversation);
+    if (!conversation || !conversation.isGroup) {
+      return res.status(404).json({ error: 'Group conversation no longer exists.' });
+    }
+
+    invite.status = 'accepted';
+    await invite.save();
+
+    const meStr = req.user._id.toString();
+    if (!conversation.participants.some((p) => p.toString() === meStr)) {
+      conversation.participants.push(req.user._id);
+    }
+    if (conversation.unreadCounts) {
+      conversation.unreadCounts.set(meStr, 0);
+    }
+    await conversation.save();
+
+    await emitGroupSystemMessage(
+      conversation,
+      req.user,
+      `${req.user.name || 'A student'} joined the group`
+    );
+
+    const updated = await getEnrichedGroupWithInvites(conversation._id);
+    emitToUser(meStr, 'conversation:new', { conversation: updated });
+    emitToRoom(`conversation:${conversation._id}`, 'group:updated', { conversation: updated });
+    emitToRoom(`conversation:${conversation._id}`, 'group:invite_accepted', {
+      inviteId: invite._id.toString(),
+      conversationId: conversation._id.toString(),
+      userId: meStr,
+      conversation: updated,
+    });
+    if (invite.invitedBy) {
+      emitToUser(invite.invitedBy.toString(), 'group:invite_accepted', {
+        inviteId: invite._id.toString(),
+        conversationId: conversation._id.toString(),
+        userId: meStr,
+        conversation: updated,
+      });
+    }
+
+    res.status(200).json({ conversation: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/conversations/group-invites/:inviteId/reject - Reject a pending group invite
+router.post('/group-invites/:inviteId/reject', protect, async (req, res, next) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.inviteId)) {
+      return res.status(404).json({ error: 'Invitation not found.' });
+    }
+    const invite = await GroupInvite.findById(req.params.inviteId);
+    if (!invite) {
+      return res.status(404).json({ error: 'Invitation not found.' });
+    }
+    if (invite.invitedUser.toString() !== req.user._id.toString()) {
+      return res.status(403).json({ error: 'You are not authorized to reject this invitation.' });
+    }
+    if (invite.status !== 'pending') {
+      return res.status(400).json({ error: 'This invitation is no longer pending.' });
+    }
+
+    invite.status = 'rejected';
+    await invite.save();
+
+    const updated = await getEnrichedGroupWithInvites(invite.conversation);
+    if (updated) {
+      emitToRoom(`conversation:${invite.conversation}`, 'group:updated', { conversation: updated });
+    }
+    if (invite.invitedBy) {
+      emitToUser(invite.invitedBy.toString(), 'group:invite_rejected', {
+        inviteId: invite._id.toString(),
+        conversationId: invite.conversation.toString(),
+        userId: req.user._id.toString(),
+      });
+    }
+
+    res.status(200).json({ success: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/conversations/groups - Create Friends-Only Group Chat via Invitations
 router.post('/groups', protect, groupIconUpload, async (req, res, next) => {
   try {
     const { groupName, groupDescription, memberIds, groupAvatar, onlyAdminsCanMessage, onlyAdminsCanEditInfo, onlyAdminsCanAddMembers } = req.body;
@@ -159,7 +343,14 @@ router.post('/groups', protect, groupIconUpload, async (req, res, next) => {
     const meStr = req.user._id.toString();
     const parsedIds = parseMemberIds(memberIds).filter((id) => id !== meStr);
     if (parsedIds.length === 0) {
-      return res.status(400).json({ error: 'Please select at least 1 other student for the group.' });
+      return res.status(400).json({ error: 'Please select at least 1 accepted friend to invite.' });
+    }
+
+    const currentUserDoc = await User.findById(req.user._id).select('friends name').lean();
+    const myFriendSet = new Set((currentUserDoc?.friends || []).map((f) => f.toString()));
+    const nonFriendIds = parsedIds.filter((id) => !myFriendSet.has(id));
+    if (nonFriendIds.length > 0) {
+      return res.status(403).json({ error: 'You can only invite accepted friends to a group' });
     }
 
     const validMembers = await User.find({
@@ -168,10 +359,8 @@ router.post('/groups', protect, groupIconUpload, async (req, res, next) => {
     }).select('_id name');
 
     if (validMembers.length === 0) {
-      return res.status(400).json({ error: 'No valid active members selected.' });
+      return res.status(400).json({ error: 'No valid active friends selected.' });
     }
-
-    const participantIds = [req.user._id, ...validMembers.map((m) => m._id)];
 
     const uploadedFile =
       req.file ||
@@ -201,11 +390,6 @@ router.post('/groups', protect, groupIconUpload, async (req, res, next) => {
       return v === true || v === 'true';
     };
 
-    const unreadMap = { [meStr]: 0 };
-    for (const m of validMembers) {
-      unreadMap[m._id.toString()] = 1;
-    }
-
     const conversation = new Conversation({
       isGroup: true,
       groupName: cleanName,
@@ -213,8 +397,8 @@ router.post('/groups', protect, groupIconUpload, async (req, res, next) => {
       groupAvatar: avatarUrl,
       createdBy: req.user._id,
       admins: [req.user._id],
-      participants: participantIds,
-      unreadCounts: unreadMap,
+      participants: [req.user._id],
+      unreadCounts: { [meStr]: 0 },
       groupSettings: {
         onlyAdminsCanMessage: toBool(onlyAdminsCanMessage, false),
         onlyAdminsCanEditInfo: toBool(onlyAdminsCanEditInfo, true),
@@ -224,27 +408,45 @@ router.post('/groups', protect, groupIconUpload, async (req, res, next) => {
 
     await conversation.save();
 
+    const createdInvites = await GroupInvite.insertMany(
+      validMembers.map((m) => ({
+        conversation: conversation._id,
+        invitedBy: req.user._id,
+        invitedUser: m._id,
+        status: 'pending',
+      }))
+    );
+
+    const invitedNames = validMembers.map((m) => m.name).join(', ');
     const sysMsg = await emitGroupSystemMessage(
       conversation,
       req.user,
-      `${req.user.name || 'Admin'} created group "${cleanName}"`
+      `${req.user.name || 'Admin'} created group "${cleanName}" and invited ${invitedNames}`
     );
 
-    const populated = enrichConversationUsers(await populateConversation(conversation._id));
+    const populated = await getEnrichedGroupWithInvites(conversation._id);
 
     const otherMemberIds = validMembers.map((m) => m._id.toString());
-    for (const pid of otherMemberIds) {
-      emitToUser(pid, 'conversation:new', { conversation: populated });
+    for (const inv of createdInvites) {
+      emitToUser(inv.invitedUser.toString(), 'group:invite', {
+        inviteId: inv._id.toString(),
+        conversationId: conversation._id.toString(),
+        groupName: cleanName,
+        invitedBy: {
+          _id: req.user._id,
+          name: req.user.name,
+        },
+      });
     }
 
     await sendPush(
       otherMemberIds,
       {
-        title: cleanName,
-        body: `${req.user.name || 'A student'} added you to "${cleanName}"`,
+        title: 'Group Invitation',
+        body: `${req.user.name || 'A friend'} invited you to join "${cleanName}"`,
         data: {
           conversationId: conversation._id.toString(),
-          type: 'chat',
+          type: 'group_invite',
           module: 'messages',
           isGroup: true,
         },
@@ -303,15 +505,12 @@ router.post('/', protect, async (req, res, next) => {
       participants: { $all: [req.user._id, targetUserId], $size: 2 },
     };
 
-    if (context && context.module && context.refId) {
-      query['context.module'] = context.module;
-      query['context.refId'] = context.refId;
-    } else {
-      query['context.module'] = null;
-    }
-
-    const existingConversation = await Conversation.findOne(query)
+    const existingThreads = await Conversation.find(query)
+      .sort({ updatedAt: -1 })
       .populate('participants', PART_FIELDS);
+
+    const existingConversation =
+      existingThreads.find((t) => t.requestStatus === 'active') || existingThreads[0] || null;
 
     if (existingConversation) {
       let dirty = false;
@@ -457,7 +656,10 @@ router.get('/:id', protect, async (req, res, next) => {
     if (!isPart) {
       return res.status(403).json({ error: 'You are not authorized to view this conversation.' });
     }
-    res.status(200).json({ conversation: enrichConversationUsers(conversation) });
+    const result = conversation.isGroup
+      ? await getEnrichedGroupWithInvites(conversation._id)
+      : enrichConversationUsers(conversation);
+    res.status(200).json({ conversation: result });
   } catch (err) {
     next(err);
   }
@@ -589,7 +791,7 @@ router.patch('/:id/group', protect, groupIconUpload, async (req, res, next) => {
       await emitGroupSystemMessage(conversation, req.user, `${req.user.name || 'Admin'} ${changes[0]}`);
     }
 
-    const updated = enrichConversationUsers(await populateConversation(conversation._id));
+    const updated = await getEnrichedGroupWithInvites(conversation._id);
     emitToRoom(`conversation:${conversation._id}`, 'group:updated', { conversation: updated });
 
     res.status(200).json({ conversation: updated });
@@ -598,7 +800,7 @@ router.patch('/:id/group', protect, groupIconUpload, async (req, res, next) => {
   }
 });
 
-// POST /api/conversations/:id/members - Add one or multiple members
+// POST /api/conversations/:id/members - Invite accepted friends to an existing group
 router.post('/:id/members', protect, async (req, res, next) => {
   try {
     const conversation = await Conversation.findById(req.params.id);
@@ -606,7 +808,7 @@ router.post('/:id/members', protect, async (req, res, next) => {
       return res.status(404).json({ error: 'Conversation not found.' });
     }
     if (!conversation.isGroup) {
-      return res.status(400).json({ error: 'Cannot add members to a direct chat.' });
+      return res.status(400).json({ error: 'Cannot invite members to a direct chat.' });
     }
     const meStr = req.user._id.toString();
     const isPart = conversation.participants.some((p) => p.toString() === meStr);
@@ -614,7 +816,7 @@ router.post('/:id/members', protect, async (req, res, next) => {
       return res.status(403).json({ error: 'You are not a member of this group.' });
     }
     if (conversation.groupSettings?.onlyAdminsCanAddMembers && !isGroupAdmin(conversation, req.user._id)) {
-      return res.status(403).json({ error: 'Only group admins can add members.' });
+      return res.status(403).json({ error: 'Only group admins can invite members.' });
     }
 
     const rawIds = req.body.memberIds || (req.body.memberId ? [req.body.memberId] : []);
@@ -625,42 +827,123 @@ router.post('/:id/members', protect, async (req, res, next) => {
       return res.status(400).json({ error: 'No new valid members provided.' });
     }
 
-    const usersToAdd = await User.find({ _id: { $in: incomingIds }, status: 'active' }).select('_id name');
-    if (usersToAdd.length === 0) {
-      return res.status(400).json({ error: 'No active users found to add.' });
+    const currentUserDoc = await User.findById(req.user._id).select('friends name').lean();
+    const myFriendSet = new Set((currentUserDoc?.friends || []).map((f) => f.toString()));
+    const nonFriendIds = incomingIds.filter((id) => !myFriendSet.has(id));
+    if (nonFriendIds.length > 0) {
+      return res.status(403).json({ error: 'You can only invite accepted friends to a group' });
     }
 
-    for (const u of usersToAdd) {
-      conversation.participants.push(u._id);
-      if (conversation.unreadCounts) {
-        conversation.unreadCounts.set(u._id.toString(), 1);
+    const usersToInvite = await User.find({ _id: { $in: incomingIds }, status: 'active' }).select('_id name');
+    if (usersToInvite.length === 0) {
+      return res.status(400).json({ error: 'No active friends found to invite.' });
+    }
+
+    const existingInvites = await GroupInvite.find({
+      conversation: conversation._id,
+      invitedUser: { $in: usersToInvite.map((u) => u._id) },
+    });
+    const inviteByUser = new Map(existingInvites.map((inv) => [inv.invitedUser.toString(), inv]));
+
+    const newlyInvitedUsers = [];
+    const newlyCreatedInvites = [];
+    for (const u of usersToInvite) {
+      const uid = u._id.toString();
+      const prevInv = inviteByUser.get(uid);
+      if (prevInv) {
+        if (prevInv.status === 'pending') continue;
+        prevInv.status = 'pending';
+        prevInv.invitedBy = req.user._id;
+        await prevInv.save();
+        newlyInvitedUsers.push(u);
+        newlyCreatedInvites.push(prevInv);
+      } else {
+        const created = await GroupInvite.create({
+          conversation: conversation._id,
+          invitedBy: req.user._id,
+          invitedUser: u._id,
+          status: 'pending',
+        });
+        newlyInvitedUsers.push(u);
+        newlyCreatedInvites.push(created);
       }
     }
-    await conversation.save();
 
-    const addedNames = usersToAdd.map((u) => u.name).join(', ');
-    await emitGroupSystemMessage(conversation, req.user, `${req.user.name || 'A member'} added ${addedNames}`);
+    if (newlyInvitedUsers.length === 0) {
+      return res.status(400).json({ error: 'Selected friend(s) already have pending invitations.' });
+    }
 
-    const updated = enrichConversationUsers(await populateConversation(conversation._id));
+    const invitedNames = newlyInvitedUsers.map((u) => u.name).join(', ');
+    await emitGroupSystemMessage(conversation, req.user, `${req.user.name || 'A member'} invited ${invitedNames}`);
+
+    const updated = await getEnrichedGroupWithInvites(conversation._id);
     emitToRoom(`conversation:${conversation._id}`, 'group:updated', { conversation: updated });
 
-    const newIds = usersToAdd.map((u) => u._id.toString());
-    for (const pid of newIds) {
-      emitToUser(pid, 'conversation:new', { conversation: updated });
+    const newIds = newlyInvitedUsers.map((u) => u._id.toString());
+    for (const inv of newlyCreatedInvites) {
+      emitToUser(inv.invitedUser.toString(), 'group:invite', {
+        inviteId: inv._id.toString(),
+        conversationId: conversation._id.toString(),
+        groupName: conversation.groupName || 'Group Chat',
+        invitedBy: {
+          _id: req.user._id,
+          name: req.user.name,
+        },
+      });
     }
 
     await sendPush(
       newIds,
       {
-        title: conversation.groupName || 'Group Chat',
-        body: `${req.user.name || 'A student'} added you to "${conversation.groupName || 'a group'}"`,
-        data: { conversationId: conversation._id.toString(), type: 'chat', module: 'messages', isGroup: true },
+        title: 'Group Invitation',
+        body: `${req.user.name || 'A friend'} invited you to join "${conversation.groupName || 'a group'}"`,
+        data: { conversationId: conversation._id.toString(), type: 'group_invite', module: 'messages', isGroup: true },
         channelId: 'messages',
       },
       'newMessages'
     );
 
-    res.status(200).json({ conversation: updated, addedCount: usersToAdd.length });
+    res.status(200).json({ conversation: updated, invitedCount: newlyInvitedUsers.length });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// DELETE /api/conversations/:id/group-invites/:inviteId - Cancel a pending group invite (Admin or inviter)
+router.delete('/:id/group-invites/:inviteId', protect, async (req, res, next) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id) || !mongoose.isValidObjectId(req.params.inviteId)) {
+      return res.status(404).json({ error: 'Group invitation not found.' });
+    }
+    const conversation = await Conversation.findById(req.params.id);
+    if (!conversation || !conversation.isGroup) {
+      return res.status(404).json({ error: 'Group not found.' });
+    }
+    const invite = await GroupInvite.findOne({
+      _id: req.params.inviteId,
+      conversation: conversation._id,
+      status: 'pending',
+    });
+    if (!invite) {
+      return res.status(404).json({ error: 'Pending invitation not found.' });
+    }
+
+    const meStr = req.user._id.toString();
+    const canCancel = isGroupAdmin(conversation, req.user._id) || invite.invitedBy?.toString() === meStr;
+    if (!canCancel) {
+      return res.status(403).json({ error: 'Only group admins can cancel pending invitations.' });
+    }
+
+    await GroupInvite.deleteOne({ _id: invite._id });
+
+    const updated = await getEnrichedGroupWithInvites(conversation._id);
+    emitToRoom(`conversation:${conversation._id}`, 'group:updated', { conversation: updated });
+    emitToUser(invite.invitedUser.toString(), 'group:invite_cancelled', {
+      inviteId: invite._id.toString(),
+      conversationId: conversation._id.toString(),
+    });
+
+    res.status(200).json({ success: true, conversation: updated });
   } catch (err) {
     next(err);
   }
@@ -711,6 +994,7 @@ router.delete('/:id/members/:memberId', protect, async (req, res, next) => {
       conversation.isDeleted = true;
       conversation.isActive = false;
       await conversation.save();
+      await GroupInvite.deleteMany({ conversation: conversation._id });
       emitToUser(targetId, 'group:deleted', { conversationId: conversation._id.toString() });
       return res.status(200).json({ message: 'You left the group and the empty group was deleted.', deleted: true });
     }
@@ -727,7 +1011,7 @@ router.delete('/:id/members/:memberId', protect, async (req, res, next) => {
       : `${req.user.name || 'Admin'} removed ${targetUser?.name || 'a member'}`;
     await emitGroupSystemMessage(conversation, req.user, sysText);
 
-    const updated = enrichConversationUsers(await populateConversation(conversation._id));
+    const updated = await getEnrichedGroupWithInvites(conversation._id);
     emitToRoom(`conversation:${conversation._id}`, 'group:updated', { conversation: updated });
     emitToUser(targetId, 'group:removed', { conversationId: conversation._id.toString() });
 
@@ -765,7 +1049,7 @@ router.post('/:id/admins/:memberId', protect, async (req, res, next) => {
       );
     }
 
-    const updated = enrichConversationUsers(await populateConversation(conversation._id));
+    const updated = await getEnrichedGroupWithInvites(conversation._id);
     emitToRoom(`conversation:${conversation._id}`, 'group:updated', { conversation: updated });
     res.status(200).json({ conversation: updated });
   } catch (err) {
@@ -802,7 +1086,7 @@ router.delete('/:id/admins/:memberId', protect, async (req, res, next) => {
       `${req.user.name || 'Admin'} dismissed ${targetUser?.name || 'a member'} as admin`
     );
 
-    const updated = enrichConversationUsers(await populateConversation(conversation._id));
+    const updated = await getEnrichedGroupWithInvites(conversation._id);
     emitToRoom(`conversation:${conversation._id}`, 'group:updated', { conversation: updated });
     res.status(200).json({ conversation: updated });
   } catch (err) {
@@ -1128,6 +1412,8 @@ router.delete('/:id', protect, async (req, res, next) => {
     await conversation.save();
 
     if (conversation.isGroup) {
+      const pending = await GroupInvite.find({ conversation: conversation._id, status: 'pending' }).select('invitedUser').lean();
+      await GroupInvite.deleteMany({ conversation: conversation._id });
       await Message.updateMany(
         { conversation: conversation._id },
         { $set: { isDeleted: true, isActive: false } }
@@ -1135,6 +1421,11 @@ router.delete('/:id', protect, async (req, res, next) => {
       emitToRoom(`conversation:${conversation._id}`, 'group:deleted', {
         conversationId: conversation._id.toString(),
       });
+      for (const p of pending) {
+        emitToUser(p.invitedUser.toString(), 'group:invite_cancelled', {
+          conversationId: conversation._id.toString(),
+        });
+      }
     }
 
     res.status(200).json({

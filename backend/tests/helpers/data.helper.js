@@ -22,6 +22,7 @@ const Notification = require('../../src/models/Notification');
 const RefreshToken = require('../../src/models/RefreshToken');
 const FriendRequest = require('../../src/models/FriendRequest');
 const Conversation = require('../../src/models/Conversation');
+const GroupInvite = require('../../src/models/GroupInvite');
 const Message = require('../../src/models/Message');
 
 const connectDB = async () => {
@@ -75,6 +76,7 @@ const clearDatabase = async () => {
     RefreshToken.collection.deleteMany({}),
     FriendRequest.collection.deleteMany({}),
     Conversation.collection.deleteMany({}),
+    GroupInvite.collection.deleteMany({}),
     Message.collection.deleteMany({})
   ]);
 };

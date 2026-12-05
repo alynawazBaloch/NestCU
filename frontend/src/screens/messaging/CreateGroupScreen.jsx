@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   View,
   Text,
@@ -24,9 +24,9 @@ export default function CreateGroupScreen({ navigation }) {
   const { isDark } = useAuthStore();
   const activeColors = getTheme(isDark).colors;
 
-  const [step, setStep] = useState(1); // 1: Select Members, 2: Group Name/Icon/Settings
+  const [step, setStep] = useState(1); // 1: Select Accepted Friends, 2: Group Name/Icon/Settings
   const [search, setSearch] = useState('');
-  const [candidates, setCandidates] = useState([]);
+  const [allFriends, setAllFriends] = useState([]);
   const [selectedMembers, setSelectedMembers] = useState([]);
   const [loading, setLoading] = useState(true);
 
@@ -38,46 +38,37 @@ export default function CreateGroupScreen({ navigation }) {
   const [onlyAdminsCanAddMembers, setOnlyAdminsCanAddMembers] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
-  const debounceRef = useRef(null);
-
-  const loadCandidates = useCallback(async (q = '') => {
+  const loadFriends = useCallback(async () => {
     setLoading(true);
     try {
-      if (!q.trim()) {
-        const [friendsRes, searchRes] = await Promise.all([
-          api.get('/friends').catch(() => ({ data: { friends: [] } })),
-          api.get('/friends/search').catch(() => ({ data: { users: [] } })),
-        ]);
-        const friendsList = friendsRes.data?.friends || [];
-        const searchList = searchRes.data?.users || [];
-        const seen = new Set();
-        const combined = [];
-        for (const u of [...friendsList, ...searchList]) {
-          if (u?._id && !seen.has(String(u._id))) {
-            seen.add(String(u._id));
-            combined.push(u);
-          }
-        }
-        setCandidates(combined);
-      } else {
-        const res = await api.get(`/friends/search?q=${encodeURIComponent(q.trim())}`);
-        setCandidates(Array.isArray(res.data?.users) ? res.data.users : []);
-      }
+      const res = await api.get('/friends');
+      const friendsList = Array.isArray(res.data?.friends) ? res.data.friends : [];
+      friendsList.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+      setAllFriends(friendsList);
     } catch (err) {
-      console.warn('Load group candidates error:', err?.message || err);
+      console.warn('Load accepted friends error:', err?.message || err);
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    loadCandidates('');
-  }, [loadCandidates]);
+    loadFriends();
+  }, [loadFriends]);
+
+  const candidates = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return allFriends;
+    return allFriends.filter(
+      (f) =>
+        (f.name || '').toLowerCase().includes(q) ||
+        (f.rollNumber || '').toLowerCase().includes(q) ||
+        (f.department || '').toLowerCase().includes(q)
+    );
+  }, [allFriends, search]);
 
   const handleSearchChange = (text) => {
     setSearch(text);
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-    debounceRef.current = setTimeout(() => loadCandidates(text), 260);
   };
 
   const toggleMember = (user) => {
@@ -102,7 +93,7 @@ export default function CreateGroupScreen({ navigation }) {
       return;
     }
     if (selectedMembers.length === 0) {
-      Alert.alert('Members Required', 'Select at least 1 student to add to the group.');
+      Alert.alert('Friends Required', 'Select at least 1 accepted friend to invite to the group.');
       return;
     }
 
@@ -134,6 +125,11 @@ export default function CreateGroupScreen({ navigation }) {
 
       const conv = res.data?.conversation;
       invalidateCache('conversations:list');
+      const count = selectedMembers.length;
+      Alert.alert(
+        'Group Created',
+        `Group created! Invitations sent to ${count} friend${count === 1 ? '' : 's'}.`
+      );
       if (conv?._id) {
         navigation.replace('Chat', {
           conversationId: conv._id,
@@ -170,14 +166,21 @@ export default function CreateGroupScreen({ navigation }) {
           </Text>
           <Text style={[styles.headerSub, { color: activeColors.textSecondary }]}>
             {step === 1
-              ? `${selectedMembers.length} member${selectedMembers.length === 1 ? '' : 's'} selected`
-              : `${selectedMembers.length + 1} total participants`}
+              ? `${selectedMembers.length} friend${selectedMembers.length === 1 ? '' : 's'} to invite`
+              : `You + ${selectedMembers.length} invited friend${selectedMembers.length === 1 ? '' : 's'}`}
           </Text>
         </View>
       </View>
 
       {step === 1 ? (
         <>
+          {/* Privacy Notice */}
+          <View style={styles.privacyBanner}>
+            <Feather name="shield" size={15} color="#1D4ED8" />
+            <Text style={styles.privacyBannerText}>
+              Only your accepted friends can be invited to groups. They must accept your invite before joining.
+            </Text>
+          </View>
           {/* Selected Chips */}
           {selectedMembers.length > 0 && (
             <View style={[styles.selectedChipsWrap, { backgroundColor: cardBg, borderBottomColor: cardBorder }]}>
@@ -207,7 +210,7 @@ export default function CreateGroupScreen({ navigation }) {
               <Feather name="search" size={17} color={activeColors.textSecondary} />
               <TextInput
                 style={[styles.searchInput, { color: activeColors.text }]}
-                placeholder="Search friends or Roll No. (FA23-BCS-029)..."
+                placeholder="Search accepted friends by name or Roll No..."
                 placeholderTextColor={colors.textTertiary}
                 value={search}
                 onChangeText={handleSearchChange}
@@ -271,11 +274,29 @@ export default function CreateGroupScreen({ navigation }) {
                 );
               }}
               ListEmptyComponent={
-                <View style={styles.emptyBox}>
-                  <Text style={[styles.emptySub, { color: activeColors.textSecondary }]}>
-                    No students matched your search.
-                  </Text>
-                </View>
+                allFriends.length === 0 ? (
+                  <View style={styles.emptyBox}>
+                    <Ionicons name="people-outline" size={44} color="#94A3B8" />
+                    <Text style={[styles.emptyTitle, { color: activeColors.text }]}>No Friends Yet</Text>
+                    <Text style={[styles.emptySub, { color: activeColors.textSecondary }]}>
+                      Add friends from Campus Directory first before inviting them to a group
+                    </Text>
+                    <TouchableOpacity
+                      style={styles.findFriendsBtn}
+                      onPress={() => navigation.navigate('PeopleDirectory', { initialTab: 'find' })}
+                      activeOpacity={0.85}
+                    >
+                      <Ionicons name="person-add-outline" size={16} color="#FFFFFF" />
+                      <Text style={styles.findFriendsBtnText}>Find Friends</Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : (
+                  <View style={styles.emptyBox}>
+                    <Text style={[styles.emptySub, { color: activeColors.textSecondary }]}>
+                      No accepted friends matched your search.
+                    </Text>
+                  </View>
+                )
               }
             />
           )}
@@ -369,9 +390,9 @@ export default function CreateGroupScreen({ navigation }) {
             </View>
           </View>
 
-          {/* Selected Members Summary */}
+          {/* Selected Friends Summary */}
           <Text style={[styles.sectionTitle, { color: activeColors.text }]}>
-            Participants ({selectedMembers.length})
+            Friends to Invite ({selectedMembers.length})
           </Text>
           <View style={styles.participantsGrid}>
             {selectedMembers.map((m) => (
@@ -392,8 +413,8 @@ export default function CreateGroupScreen({ navigation }) {
               <ActivityIndicator size="small" color="#FFFFFF" />
             ) : (
               <>
-                <Feather name="check" size={18} color="#FFFFFF" />
-                <Text style={styles.primaryBtnText}>Create Group</Text>
+                <Feather name="send" size={17} color="#FFFFFF" />
+                <Text style={styles.primaryBtnText}>Create & Send Invites</Text>
               </>
             )}
           </TouchableOpacity>
@@ -559,6 +580,35 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   participantMiniText: { fontSize: 12, fontWeight: '600' },
-  emptyBox: { alignItems: 'center', paddingVertical: 40 },
-  emptySub: { fontSize: 13 },
+  emptyBox: { alignItems: 'center', paddingVertical: 40, paddingHorizontal: 20 },
+  emptyTitle: { fontSize: 17, fontWeight: '800', marginTop: 12 },
+  emptySub: { fontSize: 13, textAlign: 'center', marginTop: 6, lineHeight: 19 },
+  findFriendsBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    backgroundColor: colors.primary,
+    paddingHorizontal: 18,
+    paddingVertical: 11,
+    borderRadius: radii.full,
+    marginTop: 16,
+  },
+  findFriendsBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '800' },
+  privacyBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#EFF6FF',
+    borderBottomWidth: 1,
+    borderBottomColor: '#BFDBFE',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+  },
+  privacyBannerText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#1E40AF',
+    lineHeight: 17,
+  },
 });

@@ -151,8 +151,33 @@ test.describe('NestCU Social Directory, Friend Requests & Group Chat Security Te
     expect(requestId).toBeTruthy();
   });
 
-  test('4. Group creation, WhatsApp-style settings enforcement, admin promote/dismiss, member add/remove & creator-only delete', async ({ request }) => {
-    // A creates group with B
+  test('4. Friends-only group invites (403 non-friend), accept/reject/cancel, WhatsApp-style settings, admin controls & creator-only delete', async ({ request }) => {
+    // Non-friend invite is strictly rejected with 403
+    const nonFriendCreate = await request.post('/api/conversations/groups', {
+      headers: { Authorization: `Bearer ${tokenA}` },
+      data: {
+        groupName: 'Unauthorized Group',
+        memberIds: [userB._id],
+      },
+    });
+    expect(nonFriendCreate.status()).toBe(403);
+
+    // Make A & B friends, and A & C friends
+    const frAB = await (await request.post(`/api/friends/request/${userB._id}`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    })).json();
+    await request.post(`/api/friends/accept/${frAB.requestId}`, {
+      headers: { Authorization: `Bearer ${tokenB}` },
+    });
+
+    const frAC = await (await request.post(`/api/friends/request/${userC._id}`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    })).json();
+    await request.post(`/api/friends/accept/${frAC.requestId}`, {
+      headers: { Authorization: `Bearer ${tokenC}` },
+    });
+
+    // A creates group inviting friend B -> only A is participant initially
     const createRes = await request.post('/api/conversations/groups', {
       headers: { Authorization: `Bearer ${tokenA}` },
       data: {
@@ -166,7 +191,29 @@ test.describe('NestCU Social Directory, Friend Requests & Group Chat Security Te
     const { conversation: group } = await createRes.json();
     expect(group.isGroup).toBe(true);
     expect(group.groupName).toBe('FYP Squad');
-    expect(group.participants.length).toBe(2);
+    expect(group.participants.length).toBe(1);
+    expect(group.pendingInvites.length).toBe(1);
+
+    // B sees pending group invite; C sees 0
+    const invitesB = await (await request.get('/api/conversations/group-invites', {
+      headers: { Authorization: `Bearer ${tokenB}` },
+    })).json();
+    expect(invitesB.invites.length).toBe(1);
+    const inviteBId = invitesB.invites[0]._id;
+
+    // C cannot accept B's invite (403)
+    const crossAccept = await request.post(`/api/conversations/group-invites/${inviteBId}/accept`, {
+      headers: { Authorization: `Bearer ${tokenC}` },
+    });
+    expect(crossAccept.status()).toBe(403);
+
+    // B accepts group invite -> becomes participant
+    const acceptInviteB = await request.post(`/api/conversations/group-invites/${inviteBId}/accept`, {
+      headers: { Authorization: `Bearer ${tokenB}` },
+    });
+    expect(acceptInviteB.status()).toBe(200);
+    const acceptedBody = await acceptInviteB.json();
+    expect(acceptedBody.conversation.participants.length).toBe(2);
 
     // Non-admin B cannot update group settings (403)
     const nonAdminSetting = await request.patch(`/api/conversations/${group._id}/group`, {
@@ -196,14 +243,37 @@ test.describe('NestCU Social Directory, Friend Requests & Group Chat Security Te
     });
     expect(adminMsg.status()).toBe(201);
 
-    // Admin A adds C and promotes B to Admin
+    // Admin A invites friend C -> pending invite created (C not yet participant)
     const addRes = await request.post(`/api/conversations/${group._id}/members`, {
       headers: { Authorization: `Bearer ${tokenA}` },
       data: { memberIds: [userC._id] },
     });
     expect(addRes.status()).toBe(200);
-    expect((await addRes.json()).conversation.participants.length).toBe(3);
+    const addBody = await addRes.json();
+    expect(addBody.conversation.participants.length).toBe(2);
+    expect(addBody.conversation.pendingInvites.length).toBe(1);
+    const inviteCId = addBody.conversation.pendingInvites[0]._id;
 
+    // C rejects invite -> stays outside group
+    const rejectC = await request.post(`/api/conversations/group-invites/${inviteCId}/reject`, {
+      headers: { Authorization: `Bearer ${tokenC}` },
+    });
+    expect(rejectC.status()).toBe(200);
+
+    // A re-invites C, then C accepts -> participants becomes 3
+    const reinviteC = await request.post(`/api/conversations/${group._id}/members`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+      data: { memberIds: [userC._id] },
+    });
+    expect(reinviteC.status()).toBe(200);
+    const reinviteId = (await reinviteC.json()).conversation.pendingInvites[0]._id;
+    const acceptC = await request.post(`/api/conversations/group-invites/${reinviteId}/accept`, {
+      headers: { Authorization: `Bearer ${tokenC}` },
+    });
+    expect(acceptC.status()).toBe(200);
+    expect((await acceptC.json()).conversation.participants.length).toBe(3);
+
+    // Admin A promotes B to Admin
     const promoteRes = await request.post(`/api/conversations/${group._id}/admins/${userB._id}`, {
       headers: { Authorization: `Bearer ${tokenA}` },
     });
@@ -331,5 +401,60 @@ test.describe('NestCU Social Directory, Friend Requests & Group Chat Security Te
       headers: { Authorization: `Bearer ${tokenA}` },
     })).json();
     expect(updatedConv.conversation.requestStatus).toBe('active');
+  });
+
+  test('7. Deduplicates 1-on-1 conversations across contexts & hides internal automated test accounts from directory', async ({ request }) => {
+    const mongoose = require('mongoose');
+    const Conversation = require('../src/models/Conversation');
+
+    // Create internal automated test user
+    const botUser = new User({
+      name: 'KeepAlive Verification User',
+      email: 'verifyuser_keepalive@cuiatk.edu.pk',
+      passwordHash: 'Password123!',
+      department: 'BCS',
+      role: 'student',
+      verified: true,
+    });
+    await botUser.save();
+
+    // Public directory search hides test/keepalive accounts
+    const dirRes = await (await request.get('/api/friends/search', {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    })).json();
+    expect(dirRes.users.map((u) => u.name)).toEqual(['Muhammad Shahryr', 'Sara Khan']);
+
+    // Starting chat twice (general then tech context) reuses the exact same 1-on-1 conversation
+    const first = await (await request.post('/api/conversations', {
+      headers: { Authorization: `Bearer ${tokenA}` },
+      data: { recipientId: userB._id, contextType: 'general' },
+    })).json();
+
+    const second = await (await request.post('/api/conversations', {
+      headers: { Authorization: `Bearer ${tokenA}` },
+      data: {
+        recipientId: userB._id,
+        contextType: 'tech',
+        contextTitle: 'Calculator',
+        context: { module: 'tech', refId: new mongoose.Types.ObjectId(), subject: 'Calculator' },
+      },
+    })).json();
+
+    expect(second.conversation._id).toBe(first.conversation._id);
+
+    // Even if duplicate direct threads exist in DB, GET /api/conversations returns deduplicated rows
+    await Conversation.create({
+      isGroup: false,
+      participants: [userA._id, userB._id],
+      requestStatus: 'pending',
+      requestedBy: userA._id,
+    });
+    const listRes = await (await request.get('/api/conversations', {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    })).json();
+    const directWithB = listRes.conversations.filter(
+      (c) => !c.isGroup && c.participants.some((p) => p._id.toString() === userB._id.toString())
+    );
+    expect(directWithB.length).toBe(1);
   });
 });

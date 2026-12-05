@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   View,
   Text,
@@ -43,13 +43,12 @@ export default function GroupInfoScreen({ route, navigation }) {
   // Member Action Sheet Modal
   const [selectedMember, setSelectedMember] = useState(null);
 
-  // Add Members Modal
+  // Invite Friends Modal
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [memberSearch, setMemberSearch] = useState('');
-  const [candidates, setCandidates] = useState([]);
+  const [allFriends, setAllFriends] = useState([]);
   const [selectedToAdd, setSelectedToAdd] = useState([]);
   const [loadingCandidates, setLoadingCandidates] = useState(false);
-  const searchTimeoutRef = useRef(null);
 
   const fetchGroup = useCallback(async () => {
     if (!conversationId) return;
@@ -84,17 +83,31 @@ export default function GroupInfoScreen({ route, navigation }) {
         navigation.navigate('MainTab', { screen: 'Messages' });
       }
     };
+    const handleInviteEvent = (payload) => {
+      if (toIdStr(payload?.conversationId) === toIdStr(conversationId)) {
+        if (payload?.conversation) {
+          setGroup(payload.conversation);
+        } else {
+          fetchGroup();
+        }
+      }
+    };
     on('group:updated', handleUpdated);
+    on('group:invite_accepted', handleInviteEvent);
+    on('group:invite_rejected', handleInviteEvent);
     on('group:removed', handleRemovedOrDeleted);
     on('group:deleted', handleRemovedOrDeleted);
     return () => {
       off('group:updated', handleUpdated);
+      off('group:invite_accepted', handleInviteEvent);
+      off('group:invite_rejected', handleInviteEvent);
       off('group:removed', handleRemovedOrDeleted);
       off('group:deleted', handleRemovedOrDeleted);
     };
-  }, [on, off, conversationId, navigation]);
+  }, [on, off, conversationId, navigation, fetchGroup]);
 
   const participants = Array.isArray(group?.participants) ? group.participants : [];
+  const pendingInvites = Array.isArray(group?.pendingInvites) ? group.pendingInvites : [];
   const adminIds = new Set([
     ...(group?.admins || []).map(toIdStr),
     ...(group?.createdBy ? [toIdStr(group.createdBy)] : []),
@@ -167,34 +180,46 @@ export default function GroupInfoScreen({ route, navigation }) {
     }
   };
 
-  const searchAddCandidates = useCallback(
-    async (q = '') => {
-      setLoadingCandidates(true);
-      try {
-        const res = await api.get(`/friends/search?q=${encodeURIComponent(q.trim())}`);
-        const existingSet = new Set(participants.map(toIdStr));
-        const filtered = (res.data?.users || []).filter((u) => !existingSet.has(toIdStr(u._id)));
-        setCandidates(filtered);
-      } catch (err) {
-        console.warn('Add member search error:', err?.message || err);
-      } finally {
-        setLoadingCandidates(false);
-      }
-    },
-    [participants]
-  );
+  const loadFriendCandidates = useCallback(async () => {
+    setLoadingCandidates(true);
+    try {
+      const res = await api.get('/friends');
+      const friendsList = Array.isArray(res.data?.friends) ? res.data.friends : [];
+      friendsList.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+      setAllFriends(friendsList);
+    } catch (err) {
+      console.warn('Load accepted friends error:', err?.message || err);
+    } finally {
+      setLoadingCandidates(false);
+    }
+  }, []);
+
+  const candidates = useMemo(() => {
+    const existingSet = new Set(participants.map(toIdStr));
+    const pendingSet = new Set(pendingInvites.map((inv) => toIdStr(inv.invitedUser)));
+    const eligible = allFriends.filter((u) => {
+      const id = toIdStr(u._id);
+      return id && !existingSet.has(id) && !pendingSet.has(id);
+    });
+    const q = memberSearch.trim().toLowerCase();
+    if (!q) return eligible;
+    return eligible.filter(
+      (u) =>
+        (u.name || '').toLowerCase().includes(q) ||
+        (u.rollNumber || '').toLowerCase().includes(q) ||
+        (u.department || '').toLowerCase().includes(q)
+    );
+  }, [allFriends, participants, pendingInvites, memberSearch]);
 
   const handleOpenAddModal = () => {
     setSelectedToAdd([]);
     setMemberSearch('');
     setAddModalOpen(true);
-    searchAddCandidates('');
+    loadFriendCandidates();
   };
 
   const handleMemberSearchChange = (text) => {
     setMemberSearch(text);
-    if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
-    searchTimeoutRef.current = setTimeout(() => searchAddCandidates(text), 260);
   };
 
   const handleConfirmAddMembers = async () => {
@@ -206,12 +231,43 @@ export default function GroupInfoScreen({ route, navigation }) {
       });
       if (res.data?.conversation) setGroup(res.data.conversation);
       invalidateCache('conversations:list');
+      const count = selectedToAdd.length;
       setAddModalOpen(false);
+      Alert.alert(
+        'Invitations Sent',
+        `Invited ${count} friend${count === 1 ? '' : 's'} to join this group.`
+      );
     } catch (err) {
-      Alert.alert('Error', err.response?.data?.error || 'Could not add members.');
+      Alert.alert('Error', err.response?.data?.error || 'Could not send group invitations.');
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleCancelPendingInvite = (invite) => {
+    const targetName = invite?.invitedUser?.name || 'this friend';
+    Alert.alert('Cancel Invitation', `Cancel pending group invitation for ${targetName}?`, [
+      { text: 'Keep', style: 'cancel' },
+      {
+        text: 'Cancel Invite',
+        style: 'destructive',
+        onPress: async () => {
+          setBusy(true);
+          try {
+            const res = await api.delete(`/conversations/${conversationId}/group-invites/${invite._id}`);
+            if (res.data?.conversation) {
+              setGroup(res.data.conversation);
+            } else {
+              fetchGroup();
+            }
+          } catch (err) {
+            Alert.alert('Error', err.response?.data?.error || 'Could not cancel invitation.');
+          } finally {
+            setBusy(false);
+          }
+        },
+      },
+    ]);
   };
 
   const handleMessageMember = async (member) => {
@@ -394,7 +450,7 @@ export default function GroupInfoScreen({ route, navigation }) {
           {canAddMembers && (
             <TouchableOpacity style={styles.addMemberActionBtn} onPress={handleOpenAddModal}>
               <Ionicons name="person-add-outline" size={16} color="#FFFFFF" />
-              <Text style={styles.addMemberActionText}>Add Members</Text>
+              <Text style={styles.addMemberActionText}>Invite Friends</Text>
             </TouchableOpacity>
           )}
         </View>
@@ -454,9 +510,9 @@ export default function GroupInfoScreen({ route, navigation }) {
           </View>
         </View>
 
-        {/* Participants List */}
+        {/* Members List */}
         <Text style={[styles.sectionTitle, { color: activeColors.text }]}>
-          {participants.length} Participant{participants.length === 1 ? '' : 's'}
+          Members ({participants.length})
         </Text>
         <View style={[styles.card, { backgroundColor: cardBg, borderColor: cardBorder }]}>
           {participants.map((m, idx) => {
@@ -509,6 +565,68 @@ export default function GroupInfoScreen({ route, navigation }) {
             );
           })}
         </View>
+
+        {/* Pending Invitations Section */}
+        {pendingInvites.length > 0 && (
+          <>
+            <Text style={[styles.sectionTitle, { color: activeColors.text }]}>
+              Pending Invites ({pendingInvites.length})
+            </Text>
+            <View style={[styles.card, { backgroundColor: cardBg, borderColor: cardBorder }]}>
+              {pendingInvites.map((inv, idx) => {
+                const invitedUser = inv.invitedUser || {};
+                const invAvatarUri = resolveMediaUrl(invitedUser.avatarUrl);
+                const canCancel = isAdmin || toIdStr(inv.invitedBy) === myId;
+                return (
+                  <View
+                    key={inv._id || idx}
+                    style={[
+                      styles.memberRow,
+                      idx < pendingInvites.length - 1 && { borderBottomWidth: 1, borderBottomColor: cardBorder },
+                    ]}
+                  >
+                    <View style={styles.memberAvatar}>
+                      {invAvatarUri ? (
+                        <ExpoImage source={{ uri: invAvatarUri }} style={styles.memberAvatarImg} contentFit="cover" />
+                      ) : (
+                        <Text style={styles.memberAvatarText}>
+                          {(invitedUser.name || 'S').charAt(0).toUpperCase()}
+                        </Text>
+                      )}
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <Text style={[styles.memberName, { color: activeColors.text }]}>{invitedUser.name}</Text>
+                        {invitedUser.rollNumber ? (
+                          <View style={styles.rollBadge}>
+                            <Text style={styles.rollBadgeText}>{invitedUser.rollNumber}</Text>
+                          </View>
+                        ) : null}
+                      </View>
+                      <Text style={[styles.memberDept, { color: activeColors.textSecondary }]}>
+                        {inv.invitedBy?.name ? `Invited by ${inv.invitedBy.name}` : 'Awaiting response'}
+                      </Text>
+                    </View>
+
+                    <View style={styles.invitedPill}>
+                      <Text style={styles.invitedPillText}>Invited (Pending)</Text>
+                    </View>
+
+                    {canCancel && (
+                      <TouchableOpacity
+                        style={styles.cancelInviteBtn}
+                        onPress={() => handleCancelPendingInvite(inv)}
+                        disabled={busy}
+                      >
+                        <Feather name="x" size={15} color="#EF4444" />
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                );
+              })}
+            </View>
+          </>
+        )}
 
         {/* Danger Zone */}
         <TouchableOpacity style={styles.exitGroupBtn} onPress={handleExitGroup} disabled={busy}>
@@ -638,20 +756,27 @@ export default function GroupInfoScreen({ route, navigation }) {
         </TouchableOpacity>
       </Modal>
 
-      {/* Add Members Modal */}
+      {/* Invite Friends Modal */}
       <Modal visible={addModalOpen} transparent animationType="slide" onRequestClose={() => setAddModalOpen(false)}>
         <View style={styles.modalBackdrop}>
           <View style={[styles.addMembersSheet, { backgroundColor: cardBg }]}>
             <View style={styles.modalHeader}>
-              <Text style={[styles.modalTitle, { color: activeColors.text }]}>Add Members</Text>
+              <Text style={[styles.modalTitle, { color: activeColors.text }]}>Invite Friends</Text>
               <TouchableOpacity onPress={() => setAddModalOpen(false)}>
                 <Feather name="x" size={22} color={activeColors.textSecondary} />
               </TouchableOpacity>
             </View>
 
+            <View style={styles.privacyBanner}>
+              <Feather name="shield" size={14} color="#1D4ED8" />
+              <Text style={styles.privacyBannerText}>
+                Only your accepted friends can be invited to groups. They must accept your invite before joining.
+              </Text>
+            </View>
+
             <TextInput
               style={[styles.modalInput, { color: activeColors.text, borderColor: cardBorder, marginBottom: 10 }]}
-              placeholder="Search Roll No. or name..."
+              placeholder="Search accepted friends or Roll No..."
               placeholderTextColor={colors.textTertiary}
               value={memberSearch}
               onChangeText={handleMemberSearchChange}
@@ -664,7 +789,7 @@ export default function GroupInfoScreen({ route, navigation }) {
               <FlatList
                 data={candidates}
                 keyExtractor={(item) => item._id}
-                style={{ maxHeight: 320 }}
+                style={{ maxHeight: 300 }}
                 renderItem={({ item }) => {
                   const picked = selectedToAdd.includes(item._id);
                   return (
@@ -689,9 +814,31 @@ export default function GroupInfoScreen({ route, navigation }) {
                   );
                 }}
                 ListEmptyComponent={
-                  <Text style={{ textAlign: 'center', color: activeColors.textSecondary, paddingVertical: 24 }}>
-                    No matching students outside this group.
-                  </Text>
+                  allFriends.length === 0 ? (
+                    <View style={styles.modalEmptyWrap}>
+                      <Text style={{ textAlign: 'center', fontWeight: '700', color: activeColors.text, fontSize: 15 }}>
+                        No Friends Yet
+                      </Text>
+                      <Text style={{ textAlign: 'center', color: activeColors.textSecondary, marginTop: 6, fontSize: 13 }}>
+                        Add friends from Campus Directory first before inviting them to a group
+                      </Text>
+                      <TouchableOpacity
+                        style={styles.findFriendsModalBtn}
+                        onPress={() => {
+                          setAddModalOpen(false);
+                          navigation.navigate('PeopleDirectory', { initialTab: 'find' });
+                        }}
+                      >
+                        <Text style={styles.findFriendsModalBtnText}>Find Friends</Text>
+                      </TouchableOpacity>
+                    </View>
+                  ) : (
+                    <Text style={{ textAlign: 'center', color: activeColors.textSecondary, paddingVertical: 24 }}>
+                      {memberSearch.trim()
+                        ? 'No matching friends found.'
+                        : 'All accepted friends are already in this group or invited.'}
+                    </Text>
+                  )
                 }
               />
             )}
@@ -702,7 +849,7 @@ export default function GroupInfoScreen({ route, navigation }) {
               onPress={handleConfirmAddMembers}
             >
               <Text style={styles.saveModalBtnText}>
-                Add Selected ({selectedToAdd.length})
+                Send Invites ({selectedToAdd.length})
               </Text>
             </TouchableOpacity>
           </View>
@@ -869,4 +1016,46 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   pickCircleActive: { backgroundColor: colors.primary, borderColor: colors.primary },
+  invitedPill: {
+    backgroundColor: '#FEF3C7',
+    borderWidth: 1,
+    borderColor: '#FCD34D',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: radii.full,
+    marginRight: 6,
+  },
+  invitedPillText: { fontSize: 10, fontWeight: '800', color: '#B45309' },
+  cancelInviteBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  privacyBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    borderRadius: 12,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    marginBottom: 10,
+  },
+  privacyBannerText: { flex: 1, fontSize: 12, fontWeight: '600', color: '#1E40AF', lineHeight: 16 },
+  modalEmptyWrap: { alignItems: 'center', paddingVertical: 22, paddingHorizontal: 12 },
+  findFriendsModalBtn: {
+    backgroundColor: colors.primary,
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+    borderRadius: radii.full,
+    marginTop: 12,
+  },
+  findFriendsModalBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
 });
