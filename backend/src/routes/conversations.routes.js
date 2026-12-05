@@ -9,7 +9,7 @@ const Message = require('../models/Message');
 const User = require('../models/User');
 const { emitToRoom, emitToUser, isUserOnline, isUserInRoom } = require('../services/socket.service');
 const { sendPush, createAppNotification } = require('../services/push.service');
-const { uploadImageBuffer } = require('../services/cloudinary.service');
+const { uploadImageBuffer, uploadAudioBuffer } = require('../services/cloudinary.service');
 
 const PART_FIELDS = 'name rollNumber email avatarUrl department yearOfStudy';
 
@@ -17,6 +17,7 @@ const chatAttachmentUpload = upload.fields([
   { name: 'attachment', maxCount: 1 },
   { name: 'image', maxCount: 1 },
   { name: 'photo', maxCount: 1 },
+  { name: 'audio', maxCount: 1 },
 ]);
 
 const groupIconUpload = upload.fields([
@@ -1197,18 +1198,58 @@ router.post('/:id/messages', protect, chatAttachmentUpload, async (req, res, nex
       }
     }
 
-    const { text, attachment } = req.body;
-    const uploadedFile =
+    const { text, attachment, audioDuration, waveform } = req.body;
+    const uploadedAudioFile = req.files?.audio?.[0] || null;
+    const uploadedImageFile =
       req.file ||
       req.files?.attachment?.[0] ||
       req.files?.image?.[0] ||
       req.files?.photo?.[0] ||
       null;
 
-    let attachmentUrl = typeof attachment === 'string' && attachment.trim() ? attachment.trim() : null;
-    if (uploadedFile && uploadedFile.buffer) {
+    let audioUrl = '';
+    if (uploadedAudioFile && uploadedAudioFile.buffer) {
       try {
-        attachmentUrl = await uploadImageBuffer(uploadedFile.buffer, {
+        audioUrl = await uploadAudioBuffer(uploadedAudioFile.buffer, {
+          folder: 'nestcu/voice-notes',
+          resource_type: 'video',
+          filename: uploadedAudioFile.originalname || 'voice-note.m4a',
+        });
+      } catch (uploadErr) {
+        console.error('Chat voice note upload error:', uploadErr);
+        return res.status(502).json({ error: 'Voice note upload failed, please try again.' });
+      }
+    }
+
+    let parsedWaveform = [];
+    if (audioUrl) {
+      let rawBars = waveform;
+      if (typeof rawBars === 'string') {
+        try {
+          rawBars = JSON.parse(rawBars);
+        } catch {
+          rawBars = [];
+        }
+      }
+      if (Array.isArray(rawBars)) {
+        parsedWaveform = rawBars
+          .slice(0, 48)
+          .map((n) => Number(n))
+          .filter((n) => Number.isFinite(n))
+          .map((n) => Math.max(0.15, Math.min(1, Number(n.toFixed(3)))));
+      }
+    }
+
+    const numericDuration = Number(audioDuration);
+    const sanitizedAudioDuration =
+      audioUrl && Number.isFinite(numericDuration) && numericDuration >= 0
+        ? Math.min(1800, Math.round(numericDuration))
+        : 0;
+
+    let attachmentUrl = typeof attachment === 'string' && attachment.trim() ? attachment.trim() : null;
+    if (!audioUrl && uploadedImageFile && uploadedImageFile.buffer) {
+      try {
+        attachmentUrl = await uploadImageBuffer(uploadedImageFile.buffer, {
           folder: 'nestcu/chat',
           resource_type: 'image',
         });
@@ -1218,14 +1259,17 @@ router.post('/:id/messages', protect, chatAttachmentUpload, async (req, res, nex
       }
     }
 
-    const normalizedText = typeof text === 'string' ? text.trim() : '';
-    if (!normalizedText && !attachmentUrl) {
+    const isAudioMessage = Boolean(audioUrl);
+    const normalizedText = isAudioMessage ? '' : (typeof text === 'string' ? text.trim() : '');
+    if (!isAudioMessage && !normalizedText && !attachmentUrl) {
       return res.status(400).json({ error: 'Message text cannot be empty.' });
     }
     if (normalizedText.length > 1000) {
       return res.status(400).json({ error: 'Message text cannot exceed 1000 characters.' });
     }
-    const snippetText = normalizedText || (attachmentUrl ? 'Sent a photo' : '');
+    const snippetText = isAudioMessage
+      ? '🎤 Voice message'
+      : (normalizedText || (attachmentUrl ? 'Sent a photo' : ''));
 
     const otherParticipantIds = conversation.participants
       .map((id) => id.toString())
@@ -1236,9 +1280,12 @@ router.post('/:id/messages', protect, chatAttachmentUpload, async (req, res, nex
     const message = new Message({
       conversation: conversation._id,
       sender: req.user._id,
-      type: !normalizedText && attachmentUrl ? 'image' : 'text',
+      type: isAudioMessage ? 'audio' : (!normalizedText && attachmentUrl ? 'image' : 'text'),
       text: normalizedText,
-      attachment: attachmentUrl || null,
+      attachment: isAudioMessage ? null : (attachmentUrl || null),
+      audioUrl: isAudioMessage ? audioUrl : '',
+      audioDuration: sanitizedAudioDuration,
+      waveform: parsedWaveform,
       deliveredTo: onlineParticipantIds,
       readBy: [req.user._id],
     });
@@ -1282,6 +1329,7 @@ router.post('/:id/messages', protect, chatAttachmentUpload, async (req, res, nex
     }
 
     const previewBody = snippetText.length > 80 ? `${snippetText.slice(0, 77)}...` : snippetText;
+    const pushMessageBody = isAudioMessage ? '🎤 Sent a voice message' : previewBody;
     const senderName = req.user.name || 'Student';
     const offlineOfRoomIds = otherParticipantIds.filter(
       (pid) => !isUserInRoom(`conversation:${conversation._id}`, pid)
@@ -1298,7 +1346,7 @@ router.post('/:id/messages', protect, chatAttachmentUpload, async (req, res, nex
             type: 'new_message',
             module: 'messages',
             title: groupTitle,
-            body: groupBody,
+            body: isAudioMessage ? `${senderName}: 🎤 Sent a voice message` : groupBody,
             refId: conversation._id,
             actor: req.user._id,
             data: { conversationId: conversation._id.toString(), type: 'chat', module: 'messages', isGroup: true },
@@ -1313,7 +1361,7 @@ router.post('/:id/messages', protect, chatAttachmentUpload, async (req, res, nex
           offlineOfRoomIds,
           {
             title: groupTitle,
-            body: groupBody,
+            body: isAudioMessage ? `${senderName}: 🎤 Sent a voice message` : groupBody,
             data: {
               conversationId: conversation._id.toString(),
               type: 'chat',
@@ -1334,7 +1382,7 @@ router.post('/:id/messages', protect, chatAttachmentUpload, async (req, res, nex
         type: 'new_message',
         module: 'messages',
         title: isPendingRequest ? `Message Request from ${senderName}` : `${senderName}: 💬 New Message`,
-        body: previewBody,
+        body: pushMessageBody,
         refId: conversation._id,
         actor: req.user._id,
         data: { conversationId: conversation._id.toString(), type: 'chat', module: 'messages', isRequest: isPendingRequest },
@@ -1347,7 +1395,7 @@ router.post('/:id/messages', protect, chatAttachmentUpload, async (req, res, nex
           [otherParticipantId],
           {
             title: isPendingRequest ? `Message Request · ${senderName}` : (senderName || 'New Message'),
-            body: previewBody,
+            body: pushMessageBody,
             data: {
               conversationId: conversation._id.toString(),
               type: 'chat',

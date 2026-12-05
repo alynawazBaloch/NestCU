@@ -15,7 +15,8 @@ export default {
       infoPlist: {
         NSLocationWhenInUseUsageDescription: "NestCU uses your location to show the ride route, verify pickup points, and share your live trip with passengers.",
         NSCameraUsageDescription: "NestCU needs camera access to take photos of hostels, books, and tech items.",
-        NSPhotoLibraryUsageDescription: "NestCU needs photo library access to upload photos for your listings and profile."
+        NSPhotoLibraryUsageDescription: "NestCU needs photo library access to upload photos for your listings and profile.",
+        NSMicrophoneUsageDescription: "NestCU needs microphone access to record and send voice notes in chat."
       }
     },
     android: {
@@ -28,6 +29,7 @@ export default {
         "ACCESS_COARSE_LOCATION",
         "ACCESS_FINE_LOCATION",
         "CAMERA",
+        "RECORD_AUDIO",
         "READ_MEDIA_IMAGES",
         "READ_EXTERNAL_STORAGE",
         "WRITE_EXTERNAL_STORAGE"
@@ -65,6 +67,12 @@ export default {
         "expo-image-picker",
         {
           photosPermission: "NestCU needs access to your photos to upload hostel, tech, book listings and profile pictures."
+        }
+      ],
+      [
+        "expo-av",
+        {
+          microphonePermission: "NestCU needs microphone access to record and send voice notes in chat."
         }
       ],
       [

@@ -13,11 +13,22 @@ import {
   Alert,
   Image,
   Modal,
-  ScrollView
+  ScrollView,
+  Linking
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import Animated, { FadeInRight, FadeInLeft, FadeInDown } from 'react-native-reanimated';
+import { Audio } from 'expo-av';
+import Animated, {
+  FadeInRight,
+  FadeInLeft,
+  FadeInDown,
+  useSharedValue,
+  useAnimatedStyle,
+  withRepeat,
+  withTiming,
+  cancelAnimation,
+} from 'react-native-reanimated';
 import { Feather, Ionicons } from '@expo/vector-icons';
 import { Image as ExpoImage } from 'expo-image';
 import { colors, spacing, typography, radii, shadows } from '../../theme';
@@ -28,6 +39,7 @@ import { invalidateCache } from '../../utils/queryCache';
 import { useAuthStore } from '../../store/authStore';
 import { useSocket } from '../../context/SocketContext';
 import GlassCard from '../../components/glass/GlassCard';
+import VoiceMessageBubble, { stopAllVoicePlayback } from '../../components/messaging/VoiceMessageBubble';
 
 const CAMPUS_MEETUP_POINTS = ['Library', 'Main Cafeteria', 'Admin Block Lobby', 'Student Center'];
 const GROUP_SENDER_COLORS = ['#2563EB', '#059669', '#D97706', '#7C3AED', '#DB2777', '#0891B2'];
@@ -56,6 +68,20 @@ export default function ChatScreen({ route, navigation }) {
   const [attachedImage, setAttachedImage] = useState(null);
   const [previewImageUrl, setPreviewImageUrl] = useState(null);
   const [headerAvatarError, setHeaderAvatarError] = useState(false);
+
+  // Voice Note Recording State
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [meterBars, setMeterBars] = useState(() => new Array(22).fill(0.24));
+  const [sendingVoice, setSendingVoice] = useState(false);
+  const recordingRef = useRef(null);
+  const recordingTimerRef = useRef(null);
+  const recordingStartMsRef = useRef(0);
+  const waveformSamplesRef = useRef([]);
+  const recordDotOpacity = useSharedValue(1);
+  const recordDotAnimatedStyle = useAnimatedStyle(() => ({
+    opacity: recordDotOpacity.value,
+  }));
 
   // Android keyboard height tracking for reliable WhatsApp-style input lift
   const [keyboardHeight, setKeyboardHeight] = useState(0);
@@ -103,6 +129,21 @@ export default function ChatScreen({ route, navigation }) {
     return () => {
       showSub.remove();
       hideSub.remove();
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (recordingTimerRef.current) {
+        clearInterval(recordingTimerRef.current);
+        recordingTimerRef.current = null;
+      }
+      cancelAnimation(recordDotOpacity);
+      if (recordingRef.current) {
+        recordingRef.current.stopAndUnloadAsync().catch(() => {});
+        recordingRef.current = null;
+      }
+      stopAllVoicePlayback();
     };
   }, []);
 
@@ -175,8 +216,9 @@ export default function ChatScreen({ route, navigation }) {
             m =>
               typeof m._id === 'string' &&
               m._id.startsWith('temp-') &&
-              (m.text || '') === (msg.text || '') &&
-              Boolean(m.attachment) === Boolean(msg.attachment)
+              (m.type === 'audio'
+                ? msg.type === 'audio'
+                : (m.text || '') === (msg.text || '') && Boolean(m.attachment) === Boolean(msg.attachment))
           );
           if (tempIdx !== -1) {
             const copy = [...prev];
@@ -417,6 +459,198 @@ export default function ChatScreen({ route, navigation }) {
     setAttachedImage(null);
   };
 
+  const formatTimer = (secs) => {
+    const safe = Math.max(0, Math.floor(secs || 0));
+    const m = Math.floor(safe / 60);
+    const s = safe % 60;
+    return `${m}:${s < 10 ? '0' : ''}${s}`;
+  };
+
+  const resampleWaveform = (samples, targetLen = 26) => {
+    if (!Array.isArray(samples) || samples.length === 0) {
+      return Array.from({ length: targetLen }, (_, idx) =>
+        Number((0.3 + 0.5 * Math.abs(Math.sin(idx * 0.65))).toFixed(2))
+      );
+    }
+    const out = [];
+    for (let i = 0; i < targetLen; i++) {
+      const idx = Math.min(samples.length - 1, Math.floor((i / targetLen) * samples.length));
+      out.push(Math.max(0.18, Math.min(1, Number(samples[idx]) || 0.25)));
+    }
+    return out;
+  };
+
+  const cleanupRecordingSession = async ({ keepUri = false } = {}) => {
+    if (recordingTimerRef.current) {
+      clearInterval(recordingTimerRef.current);
+      recordingTimerRef.current = null;
+    }
+    cancelAnimation(recordDotOpacity);
+    recordDotOpacity.value = 1;
+
+    const activeRec = recordingRef.current;
+    recordingRef.current = null;
+    setIsRecording(false);
+    setRecordingSeconds(0);
+    setMeterBars(new Array(22).fill(0.24));
+
+    let uri = null;
+    if (activeRec) {
+      try {
+        await activeRec.stopAndUnloadAsync();
+        if (keepUri) {
+          uri = activeRec.getURI();
+        }
+      } catch (e) {
+        if (keepUri) {
+          try {
+            uri = activeRec.getURI();
+          } catch {
+            uri = null;
+          }
+        }
+      }
+    }
+    Audio.setAudioModeAsync({ allowsRecordingIOS: false, playsInSilentModeIOS: true }).catch(() => {});
+    return uri;
+  };
+
+  const handleStartRecording = async () => {
+    if (isRecording || sendingVoice) return;
+    try {
+      await stopAllVoicePlayback();
+      const permission = await Audio.requestPermissionsAsync();
+      if (!permission?.granted) {
+        Alert.alert(
+          'Microphone Access Needed',
+          'Enable microphone access in Settings so you can record and send iOS-style voice notes in NestCU.',
+          [
+            { text: 'Not Now', style: 'cancel' },
+            { text: 'Open Settings', onPress: () => Linking.openSettings?.() },
+          ]
+        );
+        return;
+      }
+
+      await Audio.setAudioModeAsync({
+        allowsRecordingIOS: true,
+        playsInSilentModeIOS: true,
+        staysActiveInBackground: false,
+        shouldDuckAndroid: true,
+      });
+
+      const recordingOptions = {
+        ...Audio.RecordingOptionsPresets.HIGH_QUALITY,
+        isMeteringEnabled: true,
+      };
+
+      const { recording } = await Audio.Recording.createAsync(
+        recordingOptions,
+        (status) => {
+          if (!status?.isRecording) return;
+          const db = typeof status.metering === 'number' ? status.metering : -42;
+          const normalized = Math.max(0.18, Math.min(1, (db + 55) / 50));
+          waveformSamplesRef.current.push(Number(normalized.toFixed(3)));
+          setMeterBars((prev) => [...prev.slice(1), normalized]);
+        },
+        90
+      );
+
+      recordingRef.current = recording;
+      waveformSamplesRef.current = [];
+      recordingStartMsRef.current = Date.now();
+      setRecordingSeconds(0);
+      setIsRecording(true);
+      recordDotOpacity.value = withRepeat(withTiming(0.25, { duration: 550 }), -1, true);
+
+      recordingTimerRef.current = setInterval(() => {
+        const elapsed = Math.floor((Date.now() - recordingStartMsRef.current) / 1000);
+        setRecordingSeconds(elapsed);
+      }, 250);
+    } catch (err) {
+      console.warn('Start voice recording failed:', err?.message || err);
+      await cleanupRecordingSession({ keepUri: false });
+      Alert.alert('Recording Error', 'Could not start microphone recording. Please try again.');
+    }
+  };
+
+  const handleCancelRecording = async () => {
+    await cleanupRecordingSession({ keepUri: false });
+  };
+
+  const handleSendVoiceNote = async () => {
+    if (!isRecording || sendingVoice) return;
+    setSendingVoice(true);
+
+    const elapsedSecs = Math.max(1, Math.round((Date.now() - recordingStartMsRef.current) / 1000));
+    const sampledBars = resampleWaveform(waveformSamplesRef.current, 26);
+    const localAudioUri = await cleanupRecordingSession({ keepUri: true });
+
+    if (!localAudioUri) {
+      setSendingVoice(false);
+      Alert.alert('Recording Empty', 'Voice note could not be captured. Please try again.');
+      return;
+    }
+
+    const tempId = `temp-voice-${Date.now()}`;
+    const optimisticVoiceMsg = {
+      _id: tempId,
+      conversation: conversationId,
+      sender: myId,
+      type: 'audio',
+      text: '',
+      audioUrl: localAudioUri,
+      audioDuration: elapsedSecs,
+      waveform: sampledBars,
+      isSending: true,
+      deliveredTo: [],
+      readBy: [myId],
+      createdAt: new Date().toISOString(),
+    };
+
+    setMessages((prev) => [...prev, optimisticVoiceMsg]);
+    setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 100);
+
+    try {
+      const formData = new FormData();
+      const fileUri =
+        Platform.OS === 'android' && !localAudioUri.startsWith('file://') && !localAudioUri.startsWith('content://')
+          ? `file://${localAudioUri}`
+          : localAudioUri;
+      formData.append('audio', {
+        uri: fileUri,
+        name: `voice_${Date.now()}.m4a`,
+        type: 'audio/m4a',
+      });
+      formData.append('audioDuration', String(elapsedSecs));
+      formData.append('waveform', JSON.stringify(sampledBars));
+
+      const res = await api.post(`/conversations/${conversationId}/messages`, formData, {
+        timeout: 60000,
+      });
+      const savedMsg = res.data?.message;
+      if (savedMsg?._id) {
+        const savedId = toIdStr(savedMsg._id);
+        setMessages((prev) => {
+          const alreadyHasSaved = prev.some((m) => toIdStr(m._id) === savedId);
+          if (alreadyHasSaved) {
+            return prev
+              .filter((m) => m._id !== tempId)
+              .map((m) => (toIdStr(m._id) === savedId ? { ...savedMsg, ...m, isSending: false, _id: savedMsg._id } : m));
+          }
+          return prev.map((m) => (m._id === tempId ? { ...savedMsg, isSending: false } : m));
+        });
+        invalidateCache('conversations:list');
+      }
+    } catch (err) {
+      console.error('Failed to send voice note:', err);
+      Alert.alert('Upload Failed', err.response?.data?.error || 'Voice note could not be sent.');
+      setMessages((prev) => prev.filter((m) => m._id !== tempId));
+    } finally {
+      setSendingVoice(false);
+    }
+  };
+
   const renderContextIcon = (module) => {
     switch (module) {
       case 'ride':
@@ -599,41 +833,58 @@ export default function ChatScreen({ route, navigation }) {
                 {senderDisplayName}{senderRoll ? ` • ${senderRoll}` : ''}
               </Text>
             )}
-            {imageUrl ? (
-              <TouchableOpacity
-                activeOpacity={0.9}
-                onPress={() => setPreviewImageUrl(imageUrl)}
-              >
-                <Image
-                  source={{ uri: imageUrl }}
-                  style={[styles.bubbleImage, !captionText && styles.bubbleImageOnly]}
-                  resizeMode="cover"
-                />
-              </TouchableOpacity>
-            ) : null}
-            {captionText ? (
-              <Text style={[styles.messageText, isMe ? styles.myMessageText : { color: activeColors.text }]}>
-                {captionText}
-              </Text>
-            ) : null}
-            <View style={styles.bubbleMetaRow}>
-              <Text
-                style={[
-                  styles.messageTime,
-                  isMe ? styles.myMessageTime : { color: activeColors.textSecondary },
-                ]}
-              >
-                {new Date(item.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-              </Text>
-              {isMe && (
-                <Ionicons
-                  name={tickIconName}
-                  size={14}
-                  color={tickColor}
-                  style={styles.tickIcon}
-                />
-              )}
-            </View>
+            {item.type === 'audio' || item.audioUrl ? (
+              <VoiceMessageBubble
+                messageId={toIdStr(item._id)}
+                audioUrl={item.audioUrl}
+                duration={item.audioDuration}
+                waveform={item.waveform}
+                isMe={isMe}
+                isDark={isDark}
+                isSending={Boolean(item.isSending)}
+                timestamp={new Date(item.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                tickIconName={tickIconName}
+                tickColor={tickColor}
+              />
+            ) : (
+              <>
+                {imageUrl ? (
+                  <TouchableOpacity
+                    activeOpacity={0.9}
+                    onPress={() => setPreviewImageUrl(imageUrl)}
+                  >
+                    <Image
+                      source={{ uri: imageUrl }}
+                      style={[styles.bubbleImage, !captionText && styles.bubbleImageOnly]}
+                      resizeMode="cover"
+                    />
+                  </TouchableOpacity>
+                ) : null}
+                {captionText ? (
+                  <Text style={[styles.messageText, isMe ? styles.myMessageText : { color: activeColors.text }]}>
+                    {captionText}
+                  </Text>
+                ) : null}
+                <View style={styles.bubbleMetaRow}>
+                  <Text
+                    style={[
+                      styles.messageTime,
+                      isMe ? styles.myMessageTime : { color: activeColors.textSecondary },
+                    ]}
+                  >
+                    {new Date(item.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                  </Text>
+                  {isMe && (
+                    <Ionicons
+                      name={tickIconName}
+                      size={14}
+                      color={tickColor}
+                      style={styles.tickIcon}
+                    />
+                  )}
+                </View>
+              </>
+            )}
           </View>
         </View>
       </Animated.View>
@@ -1198,6 +1449,75 @@ export default function ChatScreen({ route, navigation }) {
               Only admins can send messages in this group
             </Text>
           </View>
+        ) : isRecording ? (
+          <View
+            style={[
+              styles.inputBar,
+              {
+                backgroundColor: isDark ? activeColors.surfaceAlt : colors.surface,
+                borderTopColor: activeColors.border,
+                paddingBottom: Math.max(insets.bottom, 12) + 8,
+              },
+            ]}
+          >
+            <View
+              style={[
+                styles.iosRecordingCapsule,
+                {
+                  backgroundColor: isDark ? '#0F172A' : '#F2F2F7',
+                  borderColor: isDark ? 'rgba(255, 255, 255, 0.14)' : '#E5E5EA',
+                },
+              ]}
+            >
+              <TouchableOpacity
+                onPress={handleCancelRecording}
+                style={[
+                  styles.iosTrashBtn,
+                  { backgroundColor: isDark ? 'rgba(255, 59, 48, 0.18)' : 'rgba(255, 59, 48, 0.12)' },
+                ]}
+                activeOpacity={0.8}
+              >
+                <Ionicons name="trash-outline" size={19} color="#FF3B30" />
+              </TouchableOpacity>
+
+              <View style={styles.iosRecordingCenter}>
+                <Animated.View style={[styles.recordingPulseDot, recordDotAnimatedStyle]} />
+                <Text style={[styles.recordingTimerText, { color: activeColors.text }]}>
+                  {formatTimer(recordingSeconds)}
+                </Text>
+                <View style={styles.liveWaveRow}>
+                  {meterBars.map((amp, idx) => (
+                    <View
+                      key={idx}
+                      style={[
+                        styles.liveWaveBar,
+                        {
+                          height: Math.max(4, Math.round(amp * 22)),
+                          backgroundColor: isDark ? '#0A84FF' : '#007AFF',
+                        },
+                      ]}
+                    />
+                  ))}
+                </View>
+              </View>
+
+              <TouchableOpacity
+                onPress={handleSendVoiceNote}
+                disabled={sendingVoice}
+                style={[
+                  styles.iosSendVoiceBtn,
+                  { backgroundColor: isDark ? '#0A84FF' : '#007AFF' },
+                ]}
+                activeOpacity={0.85}
+              >
+                {sendingVoice ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Ionicons name="arrow-up" size={20} color="#FFFFFF" />
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
         ) : (
           <View
             style={[
@@ -1229,23 +1549,37 @@ export default function ChatScreen({ route, navigation }) {
               maxHeight={110}
               placeholderTextColor={isDark ? '#94A3B8' : '#64748B'}
             />
-            
-            <TouchableOpacity 
-              style={[
-                styles.sendBtn,
-                (!inputText.trim() && !attachedImage) && {
-                  backgroundColor: isDark ? '#334155' : colors.textSecondary
-                }
-              ]} 
-              onPress={handleSend}
-              disabled={(!inputText.trim() && !attachedImage) || sending}
-            >
-              {sending ? (
-                <ActivityIndicator size="small" color="#fff" />
-              ) : (
-                <Feather name="send" size={16} color="#fff" />
-              )}
-            </TouchableOpacity>
+
+            {!inputText.trim() && !attachedImage ? (
+              <TouchableOpacity
+                style={[
+                  styles.iosMicBtn,
+                  {
+                    backgroundColor: isDark ? 'rgba(10, 132, 255, 0.18)' : 'rgba(0, 122, 255, 0.12)',
+                    borderColor: isDark ? 'rgba(10, 132, 255, 0.35)' : 'rgba(0, 122, 255, 0.25)',
+                  },
+                ]}
+                onPress={handleStartRecording}
+                activeOpacity={0.8}
+              >
+                <Ionicons name="mic" size={21} color={isDark ? '#0A84FF' : '#007AFF'} />
+              </TouchableOpacity>
+            ) : (
+              <TouchableOpacity
+                style={[
+                  styles.sendBtn,
+                  { backgroundColor: isDark ? '#0A84FF' : '#007AFF' },
+                ]}
+                onPress={handleSend}
+                disabled={sending}
+              >
+                {sending ? (
+                  <ActivityIndicator size="small" color="#fff" />
+                ) : (
+                  <Ionicons name="arrow-up" size={20} color="#fff" />
+                )}
+              </TouchableOpacity>
+            )}
           </View>
         )}
       </KeyboardAvoidingView>
@@ -1444,6 +1778,70 @@ const styles = StyleSheet.create({
     alignItems: 'center', 
     justifyContent: 'center',
     marginBottom: 2
+  },
+  iosMicBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 2,
+  },
+  iosRecordingCapsule: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    height: 46,
+    borderRadius: 23,
+    borderWidth: 1,
+    paddingHorizontal: 6,
+    gap: 8,
+  },
+  iosTrashBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  iosRecordingCenter: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  recordingPulseDot: {
+    width: 9,
+    height: 9,
+    borderRadius: 4.5,
+    backgroundColor: '#FF3B30',
+  },
+  recordingTimerText: {
+    fontSize: 13,
+    fontWeight: '700',
+    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+    fontVariant: ['tabular-nums'],
+    minWidth: 38,
+  },
+  liveWaveRow: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    height: 24,
+    paddingRight: 4,
+  },
+  liveWaveBar: {
+    width: 2.5,
+    borderRadius: 1.5,
+  },
+  iosSendVoiceBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   previewModalBackdrop: {
     flex: 1,

@@ -127,7 +127,7 @@ export default function MessagesHubScreen({ route, navigation }) {
           const conv = { ...updatedConvs[convIdx] };
 
           conv.lastMessage = {
-            text: msg.text || (msg.attachment ? 'Sent a photo' : ''),
+            text: msg.text || (msg.type === 'audio' || msg.audioUrl ? '🎤 Voice message' : msg.attachment ? 'Sent a photo' : ''),
             sender: msg.sender?._id || msg.sender,
             senderName: msg.sender?.name,
             createdAt: msg.createdAt

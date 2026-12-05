@@ -81,9 +81,14 @@ const uploadBufferToCloudinary = (buffer, { defaultFolder, defaultResourceType, 
     // Mock only when NODE_ENV === 'test'
     if (process.env.NODE_ENV === 'test') {
       const folder = options.folder || defaultFolder;
-      if (defaultResourceType === 'raw') {
+      const resolvedType = options.resource_type || defaultResourceType;
+      if (resolvedType === 'raw') {
         const ext = options.filename ? options.filename.split('.').pop() : 'pdf';
         return resolve(`https://res.cloudinary.com/${process.env.CLOUDINARY_CLOUD_NAME || 'nestcu'}/raw/upload/${folder}/mock_${Date.now()}_${Math.random().toString(36).substring(7)}.${ext}`);
+      }
+      if (resolvedType === 'video') {
+        const ext = options.filename ? options.filename.split('.').pop() : 'm4a';
+        return resolve(`https://res.cloudinary.com/${process.env.CLOUDINARY_CLOUD_NAME || 'nestcu'}/video/upload/${folder}/mock_${Date.now()}_${Math.random().toString(36).substring(7)}.${ext}`);
       }
       return resolve(`https://res.cloudinary.com/${process.env.CLOUDINARY_CLOUD_NAME || 'nestcu'}/image/upload/${folder}/mock_${Date.now()}_${Math.random().toString(36).substring(7)}.jpg`);
     }
@@ -155,6 +160,24 @@ const uploadFileBuffer = (buffer, options = {}) => {
 };
 
 /**
+ * Uploads an audio buffer (e.g. voice note .m4a/.aac/.mp3) to Cloudinary using resource_type: 'video'
+ * @param {Buffer} buffer - File buffer from multer memoryStorage
+ * @param {object} options - Options such as { folder: 'nestcu/voice-notes' }
+ * @returns {Promise<string>} - Resolves to https secure_url
+ */
+const uploadAudioBuffer = (buffer, options = {}) => {
+  return uploadBufferToCloudinary(
+    buffer,
+    {
+      defaultFolder: 'nestcu/voice-notes',
+      defaultResourceType: 'video',
+      invalidBufferMessage: 'Invalid audio buffer provided'
+    },
+    { resource_type: 'video', ...options }
+  );
+};
+
+/**
  * Deletes an image from Cloudinary using its secure URL
  * @param {string} imageUrl - Full Cloudinary URL
  */
@@ -196,6 +219,7 @@ module.exports = {
   cloudinary,
   uploadImageBuffer,
   uploadFileBuffer,
+  uploadAudioBuffer,
   deleteCloudinaryImage,
   isConfigured
 };

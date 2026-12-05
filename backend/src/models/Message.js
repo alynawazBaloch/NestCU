@@ -13,7 +13,7 @@ const messageSchema = new mongoose.Schema({
   },
   type: {
     type: String,
-    enum: ['text', 'image', 'system'],
+    enum: ['text', 'image', 'audio', 'system'],
     default: 'text'
   },
   text: {
@@ -25,6 +25,18 @@ const messageSchema = new mongoose.Schema({
   attachment: {
     type: String,
     default: null
+  },
+  audioUrl: {
+    type: String,
+    default: ''
+  },
+  audioDuration: {
+    type: Number,
+    default: 0
+  },
+  waveform: {
+    type: [Number],
+    default: []
   },
   deliveredTo: {
     type: [

@@ -199,4 +199,49 @@ test.describe('NestCU Messaging Subsystem Security & Boundary Tests', () => {
     });
     expect(forbidRead.status()).toBe(403);
   });
+
+  test('9. Voice note upload & validation: audio message saves type=audio, Cloudinary video URL, duration/waveform, empty text, and rejects invalid audio files', async ({ request }) => {
+    const conv = new Conversation({
+      participants: [userA._id, userB._id]
+    });
+    await conv.save();
+
+    // Valid voice note (.m4a multipart upload)
+    const fakeM4aBuffer = Buffer.from([0x00, 0x00, 0x00, 0x20, 0x66, 0x74, 0x79, 0x70, 0x4D, 0x34, 0x41, 0x20]);
+    const validRes = await request.post(`/api/conversations/${conv._id}/messages`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+      multipart: {
+        audio: {
+          name: 'voice-note.m4a',
+          mimeType: 'audio/m4a',
+          buffer: fakeM4aBuffer,
+        },
+        audioDuration: '7',
+        waveform: JSON.stringify([0.2, 0.5, 0.85, 0.4, 0.9, 0.3]),
+      }
+    });
+    expect(validRes.status()).toBe(201);
+    const validBody = await validRes.json();
+    expect(validBody.message.type).toBe('audio');
+    expect(validBody.message.text).toBe('');
+    expect(validBody.message.audioUrl).toContain('/video/upload/');
+    expect(validBody.message.audioDuration).toBe(7);
+    expect(validBody.message.waveform).toEqual([0.2, 0.5, 0.85, 0.4, 0.9, 0.3]);
+
+    const updatedConv = await Conversation.findById(conv._id);
+    expect(updatedConv.lastMessage.text).toBe('🎤 Voice message');
+
+    // Disguised executable or invalid MIME uploaded as audio must be rejected (400)
+    const badRes = await request.post(`/api/conversations/${conv._id}/messages`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+      multipart: {
+        audio: {
+          name: 'payload.exe',
+          mimeType: 'application/x-msdownload',
+          buffer: Buffer.from('MZ\x90\x00\x03\x00\x00\x00'),
+        },
+      }
+    });
+    expect(badRes.status()).toBe(400);
+  });
 });

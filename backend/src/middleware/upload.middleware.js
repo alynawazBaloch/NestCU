@@ -11,9 +11,25 @@ const isExecutableBuffer = (buffer) => {
   return false;
 };
 
+const ALLOWED_AUDIO_MIME_TYPES = new Set([
+  'audio/m4a',
+  'audio/mp4',
+  'audio/aac',
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/wav',
+  'audio/x-wav',
+  'audio/webm',
+  'audio/x-m4a',
+  'audio/3gpp',
+  'audio/ogg',
+]);
+
 const fileFilter = (req, file, cb) => {
-  const isExe = file.originalname.toLowerCase().endsWith('.exe') || file.mimetype === 'application/x-msdownload';
-  const isJs = file.originalname.toLowerCase().endsWith('.js') || file.mimetype === 'application/javascript';
+  const filename = (file.originalname || '').toLowerCase();
+  const mimetype = (file.mimetype || '').toLowerCase();
+  const isExe = filename.endsWith('.exe') || mimetype === 'application/x-msdownload';
+  const isJs = filename.endsWith('.js') || mimetype === 'application/javascript';
   
   if (isExe || isJs) {
     const err = new Error('Invalid file type');
@@ -21,8 +37,19 @@ const fileFilter = (req, file, cb) => {
     return cb(err, false);
   }
 
+  // Audio field check (for voice notes in conversations)
+  if (file.fieldname === 'audio') {
+    const hasAudioExt = /\.(m4a|mp4|aac|mp3|wav|webm|3gp|ogg)$/i.test(filename);
+    if (ALLOWED_AUDIO_MIME_TYPES.has(mimetype) || (mimetype.startsWith('audio/') && hasAudioExt)) {
+      return cb(null, true);
+    }
+    const err = new Error('Invalid audio file type');
+    err.status = 400;
+    return cb(err, false);
+  }
+
   // General image check
-  if (!file.mimetype.startsWith('image/')) {
+  if (!mimetype.startsWith('image/')) {
     const err = new Error('Invalid file type');
     err.status = 400;
     return cb(err, false);
