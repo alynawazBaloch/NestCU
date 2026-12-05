@@ -11,7 +11,7 @@ import Animated, {
 import { LinearGradient } from 'expo-linear-gradient';
 import Svg, { Path, Circle } from 'react-native-svg';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { colors, typography } from '../../theme';
+import { typography } from '../../theme';
 import { getToken } from '../../utils/secureStore';
 import api from '../../utils/api';
 import { useAuthStore } from '../../store/authStore';
@@ -279,7 +279,7 @@ export default function SplashScreen({ navigation }) {
       style={styles.container}
     >
       <LinearGradient
-        colors={[colors.primary, colors.primaryDark]}
+        colors={['#F8FAFC', '#EFF6FF', '#DBEAFE']}
         style={StyleSheet.absoluteFillObject}
       />
       <Animated.View style={[styles.blob, styles.blob1, blob1Style]} />
@@ -287,23 +287,23 @@ export default function SplashScreen({ navigation }) {
       
       {/* Full screen tap zone to proceed immediately if pressed */}
       <View style={styles.content}>
-        {/* NestCU SVG Logo (white, 80x80) */}
+        {/* NestCU SVG Logo on crisp high-contrast emblem */}
         <Animated.View style={[styles.logoContainer, logoAnimatedStyle]}>
-          <Svg width={80} height={80} viewBox="0 0 100 100" fill="none">
+          <Svg width={68} height={68} viewBox="0 0 100 100" fill="none">
             {/* Outer nest shape */}
             <Path 
               d="M15 45 C 15 20, 85 20, 85 45 C 85 75, 55 90, 50 90 C 45 90, 15 75, 15 45 Z" 
-              stroke="white" 
+              stroke="#1D4ED8" 
               strokeWidth="8" 
               strokeLinejoin="round"
             />
             {/* Three eggs/dots in the nest */}
-            <Circle cx="38" cy="50" r="8" fill="white" />
-            <Circle cx="50" cy="45" r="9" fill="white" />
-            <Circle cx="62" cy="52" r="8" fill="white" />
+            <Circle cx="38" cy="50" r="8" fill="#1D4ED8" />
+            <Circle cx="50" cy="45" r="9" fill="#0F172A" />
+            <Circle cx="62" cy="52" r="8" fill="#1D4ED8" />
             {/* Twigs cross pattern at the bottom */}
-            <Path d="M25 72 L75 72" stroke="white" strokeWidth="5" strokeLinecap="round" />
-            <Path d="M30 78 L70 78" stroke="white" strokeWidth="5" strokeLinecap="round" />
+            <Path d="M25 72 L75 72" stroke="#1E3A8A" strokeWidth="5" strokeLinecap="round" />
+            <Path d="M30 78 L70 78" stroke="#1E3A8A" strokeWidth="5" strokeLinecap="round" />
           </Svg>
         </Animated.View>
 
@@ -311,9 +311,11 @@ export default function SplashScreen({ navigation }) {
           NestCU
         </Animated.Text>
         
-        <Animated.Text style={[styles.tagline, taglineAnimatedStyle]}>
-          Your Campus. One App.
-        </Animated.Text>
+        <Animated.View style={[styles.taglinePill, taglineAnimatedStyle]}>
+          <Animated.Text style={styles.tagline}>
+            Your Campus. One App.
+          </Animated.Text>
+        </Animated.View>
       </View>
     </TouchableOpacity>
   );
@@ -324,45 +326,66 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
+    backgroundColor: '#F8FAFC',
   },
   blob: {
     position: 'absolute',
     borderRadius: 150,
-    opacity: 0.35,
+    opacity: 0.2,
   },
   blob1: {
     width: 250,
     height: 250,
     top: '15%',
     left: '10%',
-    backgroundColor: '#60A5FA',
+    backgroundColor: '#93C5FD',
   },
   blob2: {
     width: 300,
     height: 300,
     bottom: '15%',
     right: '5%',
-    backgroundColor: '#818CF8',
+    backgroundColor: '#A5B4FC',
   },
   content: {
     alignItems: 'center',
   },
   logoContainer: {
-    width: 80,
-    height: 80,
+    width: 108,
+    height: 108,
+    borderRadius: 54,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1.5,
+    borderColor: '#BFDBFE',
+    alignItems: 'center',
+    justifyContent: 'center',
     marginBottom: 20,
+    shadowColor: '#1E3A8A',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.12,
+    shadowRadius: 16,
+    elevation: 6,
   },
   title: {
     ...typography.h1,
-    color: '#FFFFFF',
+    color: '#0F172A',
     fontWeight: '800',
-    fontSize: 36,
+    fontSize: 38,
+    letterSpacing: -0.8,
+  },
+  taglinePill: {
+    marginTop: 10,
+    paddingHorizontal: 16,
+    paddingVertical: 7,
+    borderRadius: 9999,
+    backgroundColor: 'rgba(255, 255, 255, 0.92)',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
   },
   tagline: {
     ...typography.body,
-    color: 'rgba(255, 255, 255, 0.75)',
-    marginTop: 6,
-    fontSize: 15,
-    fontWeight: '500',
+    color: '#1E3A8A',
+    fontSize: 14,
+    fontWeight: '700',
   },
 });

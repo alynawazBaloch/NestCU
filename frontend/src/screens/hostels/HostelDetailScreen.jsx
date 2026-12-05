@@ -13,9 +13,11 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Image as ExpoImage } from 'expo-image';
 import Animated, { FadeInRight } from 'react-native-reanimated';
-import { Feather } from '@expo/vector-icons';
+import { Feather, Ionicons } from '@expo/vector-icons';
 import { colors, typography, spacing, radii } from '../../theme';
 import api from '../../utils/api';
+import { useAuthStore } from '../../store/authStore';
+import { invalidateCache } from '../../utils/queryCache';
 import NestCUMap from '../../components/common/NestCUMap';
 import { CAMPUS_DEFAULT_COORDS, isValidCoordPair } from '../../utils/locationHelper';
 import GlassCard from '../../components/glass/GlassCard';
@@ -43,6 +45,8 @@ const CANONICAL_AMENITIES = [
 export default function HostelDetailScreen({ route, navigation }) {
   const params = route?.params || {};
   const id = params.id;
+  const currentUser = useAuthStore((state) => state.user);
+  const fetchMe = useAuthStore((state) => state.fetchMe);
   const toastRef = useRef(null);
   const visitSheetRef = useRef(null);
 
@@ -52,6 +56,7 @@ export default function HostelDetailScreen({ route, navigation }) {
   const [priceComparison, setPriceComparison] = useState(null);
   const [roommateSeekersCount, setRoommateSeekersCount] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [deleting, setDeleting] = useState(false);
 
   // Gallery Paging & Fullscreen
   const [activeImageIndex, setActiveImageIndex] = useState(0);
@@ -206,10 +211,15 @@ export default function HostelDetailScreen({ route, navigation }) {
     }
   };
 
+  const ownerId = hostel?.owner?._id || hostel?.owner || hostel?.user?._id || hostel?.user;
+  const currentUserId = currentUser?._id || currentUser?.id;
+  const isOwner = Boolean(currentUserId && ownerId && String(currentUserId) === String(ownerId));
+
   const handleDirectMessageOwner = async () => {
+    if (isOwner || !ownerId) return;
     try {
       const res = await api.post('/conversations', {
-        recipientId: hostel.owner._id,
+        recipientId: ownerId,
         context: {
           module: 'hostel',
           refId: hostel._id,
@@ -218,8 +228,8 @@ export default function HostelDetailScreen({ route, navigation }) {
       });
       navigation.navigate('Chat', {
         conversationId: res.data.conversation._id,
-        recipientId: hostel.owner._id,
-        recipientName: hostel.owner.name,
+        recipientId: ownerId,
+        recipientName: hostel.owner?.name || 'Hostel Owner',
         context: {
           module: 'hostel',
           refId: hostel._id,
@@ -229,6 +239,43 @@ export default function HostelDetailScreen({ route, navigation }) {
     } catch (err) {
       Alert.alert('Error', 'Failed to start chat with owner.');
     }
+  };
+
+  const handleDeletePost = () => {
+    Alert.alert(
+      'Delete Post',
+      'Are you sure you want to permanently delete this post?',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            setDeleting(true);
+            try {
+              await api.delete(`/hostels/${id}`);
+              invalidateCache('hostel');
+              invalidateCache('profile:');
+              invalidateCache('home:');
+              const prevUser = useAuthStore.getState().user;
+              if (prevUser && typeof prevUser.postsCount === 'number') {
+                useAuthStore.getState().updateUser({ postsCount: Math.max(0, prevUser.postsCount - 1) });
+              }
+              fetchMe().catch(() => {});
+              toastRef.current?.show('Hostel listing deleted', 'success');
+              setTimeout(() => {
+                if (navigation.canGoBack()) navigation.goBack();
+                else navigation.navigate('HostelList');
+              }, 350);
+            } catch (err) {
+              toastRef.current?.show(err.response?.data?.error || 'Failed to delete listing', 'error');
+            } finally {
+              setDeleting(false);
+            }
+          }
+        }
+      ]
+    );
   };
 
   const handleReport = () => {
@@ -294,17 +341,25 @@ export default function HostelDetailScreen({ route, navigation }) {
         <Text style={styles.headerTitle} numberOfLines={1}>{hostel.name}</Text>
         
         <View style={styles.headerRightActions}>
-          <TouchableOpacity onPress={handleToggleSave} style={styles.iconBtn}>
-            <Feather 
-              name="heart" 
-              size={22} 
-              color={isSaved ? colors.danger : colors.text} 
-              style={isSaved && { transform: [{ scale: 1.1 }] }} 
-            />
-          </TouchableOpacity>
-          <TouchableOpacity onPress={handleReport} style={styles.iconBtn}>
-            <Feather name="shield" size={20} color={colors.danger} />
-          </TouchableOpacity>
+          {isOwner ? (
+            <View style={styles.yourListingPill}>
+              <Text style={styles.yourListingText}>Your Listing</Text>
+            </View>
+          ) : (
+            <>
+              <TouchableOpacity onPress={handleToggleSave} style={styles.iconBtn}>
+                <Feather 
+                  name="heart" 
+                  size={22} 
+                  color={isSaved ? colors.danger : colors.text} 
+                  style={isSaved && { transform: [{ scale: 1.1 }] }} 
+                />
+              </TouchableOpacity>
+              <TouchableOpacity onPress={handleReport} style={styles.iconBtn}>
+                <Feather name="shield" size={20} color={colors.danger} />
+              </TouchableOpacity>
+            </>
+          )}
         </View>
       </View>
 
@@ -441,21 +496,37 @@ export default function HostelDetailScreen({ route, navigation }) {
           </GlassCard>
         )}
 
-        {/* Primary Action Buttons: Request a Visit & Message Owner */}
-        <View style={styles.actionButtonsRow}>
-          <AnimatedButton
-            title="Request a Visit 📅"
-            variant="primary"
-            onPress={() => visitSheetRef.current?.show()}
-            style={{ flex: 1 }}
-          />
-          <AnimatedButton
-            title="Message Owner 💬"
-            variant="outline"
-            onPress={handleDirectMessageOwner}
-            style={{ flex: 1 }}
-          />
-        </View>
+        {/* Primary Action Buttons OR Owner Controls */}
+        {!isOwner ? (
+          <View style={styles.actionButtonsRow}>
+            <AnimatedButton
+              title="Request a Visit 📅"
+              variant="primary"
+              onPress={() => visitSheetRef.current?.show()}
+              style={{ flex: 1 }}
+            />
+            <AnimatedButton
+              title="Message Owner 💬"
+              variant="outline"
+              onPress={handleDirectMessageOwner}
+              style={{ flex: 1 }}
+            />
+          </View>
+        ) : (
+          <View style={styles.ownerDeleteRow}>
+            <TouchableOpacity
+              style={[styles.deletePostBtn, deleting && { opacity: 0.65 }]}
+              onPress={handleDeletePost}
+              disabled={deleting}
+              activeOpacity={0.85}
+            >
+              <Ionicons name="trash-outline" size={18} color="#FFFFFF" />
+              <Text style={styles.deletePostBtnText}>
+                {deleting ? 'Deleting Listing...' : 'Delete Post'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+        )}
 
         {/* Roommate Discovery Opportunity Card */}
         <GlassCard style={styles.roommateCard}>
@@ -531,13 +602,22 @@ export default function HostelDetailScreen({ route, navigation }) {
               <Text style={styles.avatarLetter}>{hostel.owner?.name?.charAt(0)}</Text>
             </View>
             <View style={{ flex: 1 }}>
-              <Text style={styles.ownerNameText}>{hostel.owner?.name}</Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <Text style={styles.ownerNameText}>{hostel.owner?.name || 'Hostel Owner'}</Text>
+                {isOwner && (
+                  <View style={styles.yourListingPill}>
+                    <Text style={styles.yourListingText}>Your Listing</Text>
+                  </View>
+                )}
+              </View>
               <Text style={styles.ownerRatingText}>⭐ {hostel.owner?.communityRating || '5.0'} · Verified Campus Provider</Text>
             </View>
           </TouchableOpacity>
-          <TouchableOpacity style={styles.ownerChatBtn} onPress={handleDirectMessageOwner}>
-            <Feather name="message-square" size={18} color={colors.primary} />
-          </TouchableOpacity>
+          {!isOwner && (
+            <TouchableOpacity style={styles.ownerChatBtn} onPress={handleDirectMessageOwner}>
+              <Feather name="message-square" size={18} color={colors.primary} />
+            </TouchableOpacity>
+          )}
         </GlassCard>
 
         {/* Rating Breakdown & Reviews Section */}
@@ -857,6 +937,26 @@ const styles = StyleSheet.create({
   trendSub: { ...typography.caption, lineHeight: 16, includeFontPadding: false, color: colors.textSecondary },
 
   actionButtonsRow: { flexDirection: 'row', gap: spacing.sm, marginBottom: spacing.base },
+  ownerDeleteRow: { marginBottom: spacing.base },
+  yourListingPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: radii.full,
+    backgroundColor: '#DBEAFE',
+    borderWidth: 1,
+    borderColor: '#93C5FD',
+  },
+  yourListingText: { fontSize: 11, fontWeight: '700', color: '#1D4ED8' },
+  deletePostBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: '#EF4444',
+    paddingVertical: 14,
+    borderRadius: radii.full,
+  },
+  deletePostBtnText: { color: '#FFFFFF', fontSize: 15, fontWeight: '700' },
 
   roommateCard: { borderRadius: 16, padding: spacing.base, marginBottom: spacing.base, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E2E8F0' },
   roommateRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.base },

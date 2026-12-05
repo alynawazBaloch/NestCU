@@ -10,7 +10,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Animated, { FadeInRight, FadeInDown, useSharedValue, useAnimatedStyle, withTiming, Easing } from 'react-native-reanimated';
-import { Feather } from '@expo/vector-icons';
+import { Feather, Ionicons } from '@expo/vector-icons';
 import NestCUMap from '../../components/common/NestCUMap';
 import MapErrorBoundary from '../../components/maps/MapErrorBoundary';
 import * as Location from 'expo-location';
@@ -25,6 +25,7 @@ import {
 import { colors, typography, spacing, radii } from '../../theme';
 import api from '../../utils/api';
 import { useAuthStore } from '../../store/authStore';
+import { invalidateCache } from '../../utils/queryCache';
 import { useSocket } from '../../context/SocketContext';
 import SkeletonShimmer from '../../components/animated/SkeletonShimmer';
 import AnimatedButton from '../../components/animated/AnimatedButton';
@@ -73,7 +74,7 @@ const calculateDistanceAndEta = (driverLat, driverLng, destLat, destLng) => {
 export default function RideDetailScreen({ route, navigation }) {
   const params = route?.params || {};
   const id = params.id;
-  const { user: currentUser } = useAuthStore();
+  const { user: currentUser, fetchMe } = useAuthStore();
   const socketContext = useSocket();
   const toastRef = useRef(null);
   const mapRef = useRef(null);
@@ -168,6 +169,8 @@ export default function RideDetailScreen({ route, navigation }) {
       setMapRegion(rideRegion);
       mapRef.current?.animateToRegion?.(rideRegion, 450);
       const currentUserId = (currentUser?._id || currentUser?.id)?.toString();
+  const ownerId = (ride.driver?._id || ride.driver || ride.owner?._id || ride.owner || ride.user?._id || ride.user)?.toString();
+  const isOwner = Boolean(currentUserId && ownerId && currentUserId === ownerId) || isDriver;
       const driverId = (rideData.driver?._id || rideData.driver)?.toString();
       setIsDriver(!!currentUserId && currentUserId === driverId);
 
@@ -473,20 +476,34 @@ export default function RideDetailScreen({ route, navigation }) {
 
   const handleCancelRide = () => {
     Alert.alert(
-      'Cancel Ride Offered',
-      'Are you sure you want to cancel this ride offer? All confirmed and pending passengers will be notified.',
+      'Delete Post',
+      'Are you sure you want to permanently delete this post? All confirmed and pending passengers will be notified.',
       [
-        { text: 'No', style: 'cancel' },
+        { text: 'Cancel', style: 'cancel' },
         { 
-          text: 'Yes, Cancel Ride', 
+          text: 'Delete', 
           style: 'destructive',
           onPress: async () => {
+            setActionLoading(true);
             try {
               await api.delete(`/rides/${id}`);
-              toastRef.current?.show('Ride cancelled', 'success');
-              setTimeout(() => navigation.goBack(), 1500);
+              invalidateCache('ride');
+              invalidateCache('profile:');
+              invalidateCache('home:');
+              const prevUser = useAuthStore.getState().user;
+              if (prevUser && typeof prevUser.postsCount === 'number') {
+                useAuthStore.getState().updateUser({ postsCount: Math.max(0, prevUser.postsCount - 1) });
+              }
+              fetchMe().catch(() => {});
+              toastRef.current?.show('Ride listing deleted', 'success');
+              setTimeout(() => {
+                if (navigation.canGoBack()) navigation.goBack();
+                else navigation.navigate('RidesHome');
+              }, 350);
             } catch (err) {
-              toastRef.current?.show('Failed to cancel ride', 'error');
+              toastRef.current?.show(err.response?.data?.error || 'Failed to delete ride', 'error');
+            } finally {
+              setActionLoading(false);
             }
           }
         }
@@ -599,6 +616,8 @@ export default function RideDetailScreen({ route, navigation }) {
   }
 
   const currentUserId = (currentUser?._id || currentUser?.id)?.toString();
+  const ownerId = (ride.driver?._id || ride.driver || ride.owner?._id || ride.owner || ride.user?._id || ride.user)?.toString();
+  const isOwner = Boolean(currentUserId && ownerId && currentUserId === ownerId) || isDriver;
   const myRequest = ride.passengers?.find(p => (p.user?._id || p.user)?.toString() === currentUserId);
   const myWaitlist = ride.waitlist?.find(w => (w.user?._id || w.user)?.toString() === currentUserId);
   const requestStatus = myRequest ? myRequest.status : (myWaitlist ? 'waitlisted' : 'none');
@@ -867,7 +886,14 @@ export default function RideDetailScreen({ route, navigation }) {
               <Text style={styles.avatarLetterLarge}>{ride.driver?.name?.charAt(0)}</Text>
             </View>
             <View style={{ flex: 1 }}>
-              <Text style={styles.driverName}>{ride.driver?.name}</Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <Text style={styles.driverName}>{ride.driver?.name || 'Driver'}</Text>
+                {isOwner && (
+                  <View style={styles.yourListingPill}>
+                    <Text style={styles.yourListingText}>Your Listing</Text>
+                  </View>
+                )}
+              </View>
               <Text style={styles.driverSub}>
                 {ride.driver?.department} • ⭐ {ride.driver?.communityRating || '5.0'}
               </Text>
@@ -878,7 +904,7 @@ export default function RideDetailScreen({ route, navigation }) {
               )}
             </View>
           </TouchableOpacity>
-          {!isDriver && (
+          {!isOwner && (
             <TouchableOpacity style={styles.chatBtn} onPress={() => handleInitiateChat()}>
               <Feather name="message-square" size={18} color={colors.primary} />
             </TouchableOpacity>
@@ -886,7 +912,7 @@ export default function RideDetailScreen({ route, navigation }) {
         </GlassCard>
 
         {/* Prominent Message Driver Button for Passengers */}
-        {!isDriver && (
+        {!isOwner && (
           <TouchableOpacity 
             style={styles.messageDriverBannerBtn} 
             onPress={() => handleInitiateChat()}
@@ -916,8 +942,8 @@ export default function RideDetailScreen({ route, navigation }) {
           </View>
         </GlassCard>
 
-        {/* Driver Controls: Start Ride / Complete Ride */}
-        {isDriver && ride.status !== 'completed' && ride.status !== 'cancelled' && (
+        {/* Driver Controls: Start Ride / Complete Ride / Delete Post */}
+        {isOwner && (
           <View style={styles.driverLifecycleControls}>
             {ride.status === 'active' ? (
               <AnimatedButton
@@ -925,7 +951,7 @@ export default function RideDetailScreen({ route, navigation }) {
                 onPress={() => handleRideStatusTransition('in_progress')}
                 loading={actionLoading}
                 variant="primary"
-                style={styles.lifecycleBtn}
+                style={[styles.lifecycleBtn, { marginBottom: spacing.sm }]}
               />
             ) : ride.status === 'in_progress' ? (
               <AnimatedButton
@@ -933,9 +959,18 @@ export default function RideDetailScreen({ route, navigation }) {
                 onPress={() => handleRideStatusTransition('completed')}
                 loading={actionLoading}
                 variant="success"
-                style={styles.lifecycleBtn}
+                style={[styles.lifecycleBtn, { marginBottom: spacing.sm }]}
               />
             ) : null}
+            <TouchableOpacity
+              style={[styles.deletePostBtn, actionLoading && { opacity: 0.65 }]}
+              onPress={handleCancelRide}
+              disabled={actionLoading}
+              activeOpacity={0.85}
+            >
+              <Ionicons name="trash-outline" size={18} color="#FFFFFF" />
+              <Text style={styles.deletePostBtnText}>Delete Post</Text>
+            </TouchableOpacity>
           </View>
         )}
 
@@ -1073,7 +1108,7 @@ export default function RideDetailScreen({ route, navigation }) {
               </GlassCard>
             ) : (
               <GlassCard style={[styles.statusBanner, styles.statusBannerPending]}>
-                <Feather name="hourglass" size={20} color={colors.warning} />
+                <Feather name="clock" size={20} color={colors.warning} />
                 <View style={{ flex: 1 }}>
                   <Text style={[styles.statusBannerText, { color: colors.warning }]}>Request Pending ⏳</Text>
                   <Text style={styles.statusBannerSub}>Waiting for driver confirmation.</Text>
@@ -1188,6 +1223,25 @@ const styles = StyleSheet.create({
   },
   driverLifecycleControls: { marginTop: spacing.sm, marginBottom: spacing.base },
   lifecycleBtn: { width: '100%' },
+  yourListingPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    borderRadius: radii.full,
+    backgroundColor: '#DBEAFE',
+    borderWidth: 1,
+    borderColor: '#93C5FD',
+  },
+  yourListingText: { fontSize: 11, fontWeight: '700', color: '#1D4ED8' },
+  deletePostBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: '#EF4444',
+    paddingVertical: 14,
+    borderRadius: radii.full,
+  },
+  deletePostBtnText: { color: '#FFFFFF', fontSize: 15, fontWeight: '700' },
   requestHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: spacing.xs },
   capacityCounter: { ...typography.caption, color: colors.textSecondary, fontWeight: '600' },
   passengerCard: { flexDirection: 'row', alignItems: 'center', gap: spacing.base, padding: spacing.base, borderRadius: radii.md, marginBottom: spacing.sm },

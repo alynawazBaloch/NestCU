@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const TechItem = require('../models/TechItem');
 const User = require('../models/User');
 const Notification = require('../models/Notification');
@@ -269,12 +270,16 @@ exports.createTechItem = async (req, res, next) => {
 // GET /api/tech/:id - Get tech item detail
 exports.getTechItemById = async (req, res, next) => {
   try {
-    const techItem = await TechItem.findById(req.params.id)
-      .populate('seller', 'name email avatarUrl phone communityRating');
-    if (!techItem) {
+    if (!mongoose.isValidObjectId(req.params.id)) {
       return res.status(404).json({ error: 'Tech item not found' });
     }
-    res.status(200).json({ techItem });
+    const techItem = await TechItem.findById(req.params.id)
+      .populate('seller', 'name email avatarUrl phone department yearOfStudy communityRating')
+      .lean();
+    if (!techItem || techItem.isDeleted) {
+      return res.status(404).json({ error: 'Tech item not found' });
+    }
+    res.status(200).json({ success: true, data: techItem, techItem });
   } catch (error) {
     next(error);
   }
@@ -359,6 +364,10 @@ exports.deleteTechItem = async (req, res, next) => {
     techItem.isActive = false;
     techItem.isDeleted = true;
     await techItem.save();
+
+    await User.findByIdAndUpdate(techItem.seller, {
+      $inc: { 'listingsCount.tech': -1 }
+    }).catch(() => {});
 
     res.status(200).json({ message: 'Tech listing deleted' });
   } catch (error) {

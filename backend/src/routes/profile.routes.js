@@ -411,24 +411,24 @@ router.get('/activity', protect, async (req, res, next) => {
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 20);
 
     const [rides, books, tech, hostels, fyp, coding] = await Promise.all([
-      Ride.find({ driver: userId, isDeleted: false }).select('to createdAt').sort({ createdAt: -1 }).limit(10).lean(),
-      Book.find({ seller: userId, isDeleted: false }).select('title createdAt').sort({ createdAt: -1 }).limit(10).lean(),
+      Ride.find({ driver: userId, isDeleted: { $ne: true } }).select('to createdAt').sort({ createdAt: -1 }).limit(10).lean(),
+      Book.find({ seller: userId, isDeleted: { $ne: true } }).select('title createdAt').sort({ createdAt: -1 }).limit(10).lean(),
       TechItem.find({ seller: userId, isDeleted: { $ne: true } }).select('title name createdAt').sort({ createdAt: -1 }).limit(10).lean(),
       Hostel.find({ owner: userId, isDeleted: { $ne: true } }).select('name createdAt').sort({ createdAt: -1 }).limit(10).lean(),
-      FYPPost.find({ author: userId, isDeleted: false }).select('title createdAt').sort({ createdAt: -1 }).limit(10).lean(),
-      CodingQuestion.find({ author: userId, isDeleted: false }).select('title createdAt').sort({ createdAt: -1 }).limit(10).lean()
+      FYPPost.find({ author: userId, isDeleted: { $ne: true } }).select('title createdAt').sort({ createdAt: -1 }).limit(10).lean(),
+      CodingQuestion.find({ author: userId, isDeleted: { $ne: true } }).select('title createdAt').sort({ createdAt: -1 }).limit(10).lean()
     ]);
 
     const activity = [
       ...rides.map(r => {
         const destStr = typeof r.to === 'object' ? r.to?.address : (r.to || 'Destination');
-        return { module: 'rides', text: `Offered a ride to ${destStr}`, date: r.createdAt };
+        return { _id: r._id, entityId: r._id, itemId: r._id, entityType: 'ride', module: 'rides', text: `Offered a ride to ${destStr}`, date: r.createdAt };
       }),
-      ...books.map(b => ({ module: 'books', text: `Listed book "${b.title}" for sale`, date: b.createdAt })),
-      ...tech.map(t => ({ module: 'tech', text: `Listed tech item "${t.title || t.name || 'Tech Item'}"`, date: t.createdAt })),
-      ...hostels.map(h => ({ module: 'hostels', text: `Listed hostel "${h.name}"`, date: h.createdAt })),
-      ...fyp.map(f => ({ module: 'fyp', text: `Posted FYP Idea: "${f.title}"`, date: f.createdAt })),
-      ...coding.map(c => ({ module: 'coding', text: `Asked coding question: "${c.title}"`, date: c.createdAt }))
+      ...books.map(b => ({ _id: b._id, entityId: b._id, itemId: b._id, entityType: 'book', module: 'books', text: `Listed book "${b.title}" for sale`, date: b.createdAt })),
+      ...tech.map(t => ({ _id: t._id, entityId: t._id, itemId: t._id, entityType: 'tech', module: 'tech', text: `Listed tech item "${t.title || t.name || 'Tech Item'}"`, date: t.createdAt })),
+      ...hostels.map(h => ({ _id: h._id, entityId: h._id, itemId: h._id, entityType: 'hostel', module: 'hostels', text: `Listed hostel "${h.name}"`, date: h.createdAt })),
+      ...fyp.map(f => ({ _id: f._id, entityId: f._id, itemId: f._id, entityType: 'fyp', module: 'fyp', text: `Posted FYP Idea: "${f.title}"`, date: f.createdAt })),
+      ...coding.map(c => ({ _id: c._id, entityId: c._id, itemId: c._id, entityType: 'coding', module: 'coding', text: `Asked coding question: "${c.title}"`, date: c.createdAt }))
     ];
 
     activity.sort((a, b) => new Date(b.date) - new Date(a.date));
@@ -445,10 +445,10 @@ router.get('/listings', protect, async (req, res, next) => {
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 30);
 
     const [rides, hostels, books, tech] = await Promise.all([
-      Ride.find({ driver: userId, isDeleted: false }).sort({ createdAt: -1 }).limit(limit).lean(),
-      Hostel.find({ owner: userId, isDeleted: false }).sort({ createdAt: -1 }).limit(limit).lean(),
-      Book.find({ seller: userId, isDeleted: false }).sort({ createdAt: -1 }).limit(limit).lean(),
-      TechItem.find({ seller: userId, isDeleted: false }).sort({ createdAt: -1 }).limit(limit).lean()
+      Ride.find({ driver: userId, isDeleted: { $ne: true } }).sort({ createdAt: -1 }).limit(limit).lean(),
+      Hostel.find({ owner: userId, isDeleted: { $ne: true } }).sort({ createdAt: -1 }).limit(limit).lean(),
+      Book.find({ seller: userId, isDeleted: { $ne: true } }).sort({ createdAt: -1 }).limit(limit).lean(),
+      TechItem.find({ seller: userId, isDeleted: { $ne: true } }).sort({ createdAt: -1 }).limit(limit).lean()
     ]);
 
     const listings = [

@@ -12,7 +12,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useIsFocused } from '@react-navigation/native';
-import { Feather } from '@expo/vector-icons';
+import { Feather, Ionicons } from '@expo/vector-icons';
 import { Image as ExpoImage } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { colors, radii, getTheme } from '../../theme';
@@ -24,7 +24,7 @@ import { uploadAvatarAsset } from '../../utils/avatarUpload';
 import { pickImagesFromLibrarySafely, takePhotoWithCameraSafely } from '../../utils/mediaPickerHelper';
 import { useAuthStore } from '../../store/authStore';
 import { useTabBarScroll } from '../../context/TabBarScrollContext';
-import { getCached, setCached } from '../../utils/queryCache';
+import { getCached, setCached, invalidateCache } from '../../utils/queryCache';
 
 const MODULE_BADGE_THEMES = {
   ride: { badgeBg: '#EFF6FF', badgeText: '#2563EB', icon: 'navigation' },
@@ -356,6 +356,96 @@ export default function MyProfileScreen({ navigation }) {
     );
   };
 
+  const handleActivityPress = (item) => {
+    const entityId = item?.entityId || item?.itemId || item?._id;
+    if (!entityId) return;
+    const type = (item?.entityType || item?.module || '').toLowerCase();
+    if (type === 'hostel' || type === 'hostels') {
+      navigation.navigate('HostelDetail', { id: entityId });
+    } else if (type === 'tech') {
+      navigation.navigate('TechItemDetail', { id: entityId });
+    } else if (type === 'book' || type === 'books') {
+      navigation.navigate('BookDetail', { id: entityId });
+    } else if (type === 'ride' || type === 'rides') {
+      navigation.navigate('RideDetail', { id: entityId });
+    } else if (type === 'fyp') {
+      navigation.navigate('FYPPostDetail', { id: entityId });
+    } else if (type === 'coding' || type === 'question') {
+      navigation.navigate('QuestionDetail', { id: entityId });
+    } else if (type === 'resource') {
+      navigation.navigate('ResourceDetail', { id: entityId });
+    }
+  };
+
+  const formatListingPrice = (item) => {
+    if (!item) return 'Free';
+    if (item.itemType === 'hostel') {
+      const monthly = Number(item.pricePerMonth || item.rent || item.price || 0);
+      return monthly > 0 ? `PKR ${monthly.toLocaleString()}/mo` : 'Contact for Rent';
+    }
+    if (item.itemType === 'book' && item.exchangeOnly && !(Number(item.price) > 0)) {
+      return 'Exchange';
+    }
+    const amount = Number(item.fare ?? item.price ?? 0);
+    return amount > 0 ? `PKR ${amount.toLocaleString()}` : 'Free';
+  };
+
+  const handleDeleteListing = (item) => {
+    if (!item?._id) return;
+    const type = (item.itemType || '').toLowerCase();
+    const endpointMap = {
+      hostel: `/hostels/${item._id}`,
+      tech: `/tech/${item._id}`,
+      book: `/books/${item._id}`,
+      ride: `/rides/${item._id}`,
+    };
+    const endpoint = endpointMap[type];
+    if (!endpoint) return;
+
+    const doDelete = async () => {
+      const prevListings = listings;
+      const prevActivity = activity;
+      const nextListings = listings.filter((l) => String(l._id) !== String(item._id));
+      const nextActivity = activity.filter((a) => String(a.entityId || a.itemId || a._id) !== String(item._id));
+      setListings(nextListings);
+      setActivity(nextActivity);
+      setCached('profile:listings', nextListings);
+      setCached('profile:activity', nextActivity);
+      setPostsCount((c) => Math.max(0, (c || 1) - 1));
+
+      try {
+        await api.delete(endpoint);
+        invalidateCache(type);
+        invalidateCache('home:');
+        invalidateCache('profile:me');
+        fetchMe().catch(() => {});
+      } catch (err) {
+        setListings(prevListings);
+        setActivity(prevActivity);
+        setCached('profile:listings', prevListings);
+        setCached('profile:activity', prevActivity);
+        fetchProfileData();
+        showNotice('Delete Failed', err.response?.data?.error || 'Could not delete this listing.');
+      }
+    };
+
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      if (window.confirm('Are you sure you want to permanently delete this post?')) {
+        doDelete();
+      }
+      return;
+    }
+
+    Alert.alert(
+      'Delete Post',
+      'Are you sure you want to permanently delete this post?',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Delete', style: 'destructive', onPress: doDelete },
+      ]
+    );
+  };
+
   const renderActivityTimeline = () => {
     if (activity.length === 0) {
       return (
@@ -373,10 +463,14 @@ export default function MyProfileScreen({ navigation }) {
       <View style={styles.cardList}>
         {activity.map((item, idx) => {
           const modTheme = MODULE_BADGE_THEMES[item.module] || { badgeBg: '#EFF6FF', badgeText: colors.primary, icon: 'bell' };
+          const isNavigable = Boolean(item?.entityId || item?.itemId || item?._id);
           return (
-            <View
-              key={idx}
+            <TouchableOpacity
+              key={`${item.entityId || idx}-${idx}`}
               style={[styles.activityCard, { backgroundColor: cardBg, borderColor: cardBorder }]}
+              onPress={() => handleActivityPress(item)}
+              disabled={!isNavigable}
+              activeOpacity={0.8}
             >
               <View style={[styles.timelineIconWrapper, { backgroundColor: modTheme.badgeBg }]}>
                 <Feather name={modTheme.icon} size={17} color={modTheme.badgeText} />
@@ -387,7 +481,10 @@ export default function MyProfileScreen({ navigation }) {
                   {new Date(item.date).toLocaleDateString()} · {new Date(item.date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                 </Text>
               </View>
-            </View>
+              {isNavigable && (
+                <Feather name="chevron-right" size={16} color={activeColors.textTertiary || '#94A3B8'} />
+              )}
+            </TouchableOpacity>
           );
         })}
       </View>
@@ -436,13 +533,24 @@ export default function MyProfileScreen({ navigation }) {
               </View>
               <View style={styles.cardBottomRow}>
                 <View style={styles.priceBadge}>
-                  <Text style={styles.priceText}>
-                    {item.price ? `PKR ${item.price}` : item.rent ? `PKR ${item.rent}/mo` : 'Free'}
-                  </Text>
+                  <Text style={styles.priceText}>{formatListingPrice(item)}</Text>
                 </View>
-                <Text style={[styles.cardDate, { color: activeColors.textSecondary }]}>
-                  {new Date(item.createdAt).toLocaleDateString()}
-                </Text>
+                <View style={styles.cardBottomRight}>
+                  <Text style={[styles.cardDate, { color: activeColors.textSecondary }]}>
+                    {new Date(item.createdAt).toLocaleDateString()}
+                  </Text>
+                  <TouchableOpacity
+                    style={styles.listingDeleteBtn}
+                    onPress={(e) => {
+                      e?.stopPropagation?.();
+                      handleDeleteListing(item);
+                    }}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    activeOpacity={0.75}
+                  >
+                    <Ionicons name="trash-outline" size={16} color="#EF4444" />
+                  </TouchableOpacity>
+                </View>
               </View>
             </TouchableOpacity>
           );
@@ -1241,6 +1349,21 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     marginTop: 10,
+  },
+  cardBottomRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  listingDeleteBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   priceBadge: {
     backgroundColor: '#F1F5F9',

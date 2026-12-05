@@ -10,7 +10,7 @@ import {
   ActivityIndicator,
   Dimensions
 } from 'react-native';
-import { Feather } from '@expo/vector-icons';
+import { Feather, Ionicons } from '@expo/vector-icons';
 import { radii } from '../../theme';
 import api from '../../utils/api';
 import SkeletonShimmer from '../../components/animated/SkeletonShimmer';
@@ -19,6 +19,7 @@ import BottomSheet from '../../components/animated/BottomSheet';
 import Toast from '../../components/animated/Toast';
 import BookCoverPlaceholder from '../../components/books/BookCoverPlaceholder';
 import { useAuthStore } from '../../store/authStore';
+import { invalidateCache } from '../../utils/queryCache';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
@@ -30,8 +31,9 @@ const CONDITION_COLORS = {
 };
 
 export default function BookDetailScreen({ route, navigation }) {
-  const { id } = route.params;
+  const id = route?.params?.id;
   const currentUser = useAuthStore(state => state.user);
+  const fetchMe = useAuthStore(state => state.fetchMe);
   const toastRef = useRef(null);
   const exchangeSheetRef = useRef(null);
 
@@ -39,6 +41,7 @@ export default function BookDetailScreen({ route, navigation }) {
   const [sellerStats, setSellerStats] = useState(null);
   const [fairPriceStats, setFairPriceStats] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [deleting, setDeleting] = useState(false);
   const [isSaved, setIsSaved] = useState(false);
   const [activeTab, setActiveTab] = useState('Overview'); // 'Overview' | 'Details'
 
@@ -130,10 +133,15 @@ export default function BookDetailScreen({ route, navigation }) {
     }
   };
 
+  const ownerId = book?.seller?._id || book?.seller || book?.user?._id || book?.user;
+  const currentUserId = currentUser?._id || currentUser?.id;
+  const isOwner = Boolean(currentUserId && ownerId && String(currentUserId) === String(ownerId));
+
   const handleDirectChat = async () => {
+    if (isOwner || !ownerId) return;
     try {
       const res = await api.post('/conversations', {
-        recipientId: book.seller._id,
+        recipientId: ownerId,
         context: {
           module: 'book',
           refId: book._id
@@ -141,8 +149,8 @@ export default function BookDetailScreen({ route, navigation }) {
       });
       navigation.navigate('Chat', {
         conversationId: res.data.conversation._id,
-        recipientId: book.seller._id,
-        recipientName: book.seller.name,
+        recipientId: ownerId,
+        recipientName: book.seller?.name || 'Seller',
         context: {
           module: 'book',
           refId: book._id,
@@ -153,6 +161,40 @@ export default function BookDetailScreen({ route, navigation }) {
       console.error('Failed to initiate chat:', err);
       Alert.alert('Error', 'Failed to start chat with seller.');
     }
+  };
+
+  const handleDeletePost = () => {
+    Alert.alert(
+      'Delete Post',
+      'Are you sure you want to permanently delete this post?',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            setDeleting(true);
+            try {
+              await api.delete(`/books/${id}`);
+              invalidateCache('book');
+              invalidateCache('profile:');
+              invalidateCache('home:');
+              const prevUser = useAuthStore.getState().user;
+              if (prevUser && typeof prevUser.postsCount === 'number') {
+                useAuthStore.getState().updateUser({ postsCount: Math.max(0, prevUser.postsCount - 1) });
+              }
+              fetchMe().catch(() => {});
+              toastRef.current?.show('Book listing deleted', 'success');
+              setTimeout(handleBack, 350);
+            } catch (err) {
+              toastRef.current?.show(err.response?.data?.error || 'Failed to delete listing', 'error');
+            } finally {
+              setDeleting(false);
+            }
+          }
+        }
+      ]
+    );
   };
 
   const handleReport = () => {
@@ -203,7 +245,7 @@ export default function BookDetailScreen({ route, navigation }) {
   }
 
   const condColor = CONDITION_COLORS[book.condition] || CONDITION_COLORS['Good'];
-  const isMyOwnListing = currentUser?._id === book.seller?._id;
+  const isMyOwnListing = isOwner;
   const memberSinceFormatted = sellerStats?.memberSince 
     ? new Date(sellerStats.memberSince).toLocaleDateString(undefined, { month: 'short', year: 'numeric' })
     : 'Recently';
@@ -238,20 +280,28 @@ export default function BookDetailScreen({ route, navigation }) {
             </TouchableOpacity>
 
             <View style={{ flexDirection: 'row', gap: 10 }}>
-              <TouchableOpacity 
-                onPress={handleToggleSave} 
-                style={styles.circleGlassBtn}
-                activeOpacity={0.85}
-              >
-                <Feather name="bookmark" size={18} color={isSaved ? '#10B981' : '#FFFFFF'} />
-              </TouchableOpacity>
-              <TouchableOpacity 
-                onPress={handleReport} 
-                style={styles.circleGlassBtn}
-                activeOpacity={0.85}
-              >
-                <Feather name="shield" size={18} color="#FFFFFF" />
-              </TouchableOpacity>
+              {isOwner ? (
+                <View style={styles.yourListingGlassPill}>
+                  <Text style={styles.yourListingGlassText}>Your Listing</Text>
+                </View>
+              ) : (
+                <>
+                  <TouchableOpacity 
+                    onPress={handleToggleSave} 
+                    style={styles.circleGlassBtn}
+                    activeOpacity={0.85}
+                  >
+                    <Feather name="bookmark" size={18} color={isSaved ? '#10B981' : '#FFFFFF'} />
+                  </TouchableOpacity>
+                  <TouchableOpacity 
+                    onPress={handleReport} 
+                    style={styles.circleGlassBtn}
+                    activeOpacity={0.85}
+                  >
+                    <Feather name="shield" size={18} color="#FFFFFF" />
+                  </TouchableOpacity>
+                </>
+              )}
             </View>
           </View>
 
@@ -375,15 +425,24 @@ export default function BookDetailScreen({ route, navigation }) {
                     <Text style={styles.avatarLetter}>{book.seller?.name?.charAt(0)}</Text>
                   </View>
                   <View style={{ flex: 1 }}>
-                    <Text style={styles.sellerName}>{book.seller?.name}</Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                      <Text style={styles.sellerName}>{book.seller?.name || 'Campus Seller'}</Text>
+                      {isOwner && (
+                        <View style={styles.yourListingBadge}>
+                          <Text style={styles.yourListingBadgeText}>Your Listing</Text>
+                        </View>
+                      )}
+                    </View>
                     <Text style={styles.sellerSub}>
                       ⭐ {sellerStats?.communityRating > 0 ? sellerStats.communityRating.toFixed(1) : 'Top Seller'} • {sellerStats?.totalListings || 1} listings
                     </Text>
                   </View>
                 </TouchableOpacity>
-                <TouchableOpacity style={styles.sellerChatBtn} onPress={handleDirectChat}>
-                  <Feather name="message-square" size={18} color="#181A1F" />
-                </TouchableOpacity>
+                {!isOwner && (
+                  <TouchableOpacity style={styles.sellerChatBtn} onPress={handleDirectChat}>
+                    <Feather name="message-square" size={18} color="#181A1F" />
+                  </TouchableOpacity>
+                )}
               </View>
             </>
           ) : (
@@ -420,8 +479,8 @@ export default function BookDetailScreen({ route, navigation }) {
         </View>
       </ScrollView>
 
-      {/* Sticky Bottom Dark Pill Button Bar (Matching "Book Now ✈️") */}
-      {!isMyOwnListing && (
+      {/* Sticky Bottom Action Bar: Buyer vs Owner */}
+      {!isMyOwnListing ? (
         <View style={styles.bottomBar}>
           <View style={styles.bottomBarActions}>
             <AnimatedButton
@@ -439,6 +498,20 @@ export default function BookDetailScreen({ route, navigation }) {
               <Feather name="repeat" size={20} color="#181A1F" />
             </TouchableOpacity>
           </View>
+        </View>
+      ) : (
+        <View style={styles.bottomBar}>
+          <TouchableOpacity
+            style={[styles.deletePostBtn, deleting && { opacity: 0.65 }]}
+            onPress={handleDeletePost}
+            disabled={deleting}
+            activeOpacity={0.85}
+          >
+            <Ionicons name="trash-outline" size={18} color="#FFFFFF" />
+            <Text style={styles.deletePostBtnText}>
+              {deleting ? 'Deleting Listing...' : 'Delete Post'}
+            </Text>
+          </TouchableOpacity>
         </View>
       )}
 
@@ -797,6 +870,46 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
+  },
+  yourListingGlassPill: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 9999,
+    backgroundColor: 'rgba(15, 23, 42, 0.7)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.25)',
+  },
+  yourListingGlassText: {
+    color: '#FFFFFF',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  yourListingBadge: {
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 9999,
+    backgroundColor: '#DBEAFE',
+    borderWidth: 1,
+    borderColor: '#93C5FD',
+  },
+  yourListingBadgeText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#1D4ED8',
+  },
+  deletePostBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: '#EF4444',
+    paddingVertical: 14,
+    borderRadius: 9999,
+  },
+  deletePostBtnText: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: '700',
   },
   proposeTradeIconBtn: {
     width: 52,

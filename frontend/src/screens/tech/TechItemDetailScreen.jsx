@@ -11,10 +11,11 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Image as ExpoImage } from 'expo-image';
-import { Feather } from '@expo/vector-icons';
+import { Feather, Ionicons } from '@expo/vector-icons';
 import { colors, typography, spacing, radii } from '../../theme';
-import api from '../../utils/api';
+import api, { resolveMediaUrl } from '../../utils/api';
 import { useAuthStore } from '../../store/authStore';
+import { invalidateCache } from '../../utils/queryCache';
 import GlassCard from '../../components/glass/GlassCard';
 import AnimatedButton from '../../components/animated/AnimatedButton';
 import AnimatedInput from '../../components/animated/AnimatedInput';
@@ -25,14 +26,16 @@ import Toast from '../../components/animated/Toast';
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
 export default function TechItemDetailScreen({ route, navigation }) {
-  const { id } = route.params;
+  const id = route?.params?.id;
   const currentUser = useAuthStore(state => state.user);
+  const fetchMe = useAuthStore(state => state.fetchMe);
   const toastRef = useRef(null);
   const offerSheetRef = useRef(null);
 
   const [item, setItem] = useState(null);
   const [isSaved, setIsSaved] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [deleting, setDeleting] = useState(false);
   const [activePhotoIdx, setActivePhotoIdx] = useState(0);
 
   // Offer Sheet state
@@ -41,6 +44,10 @@ export default function TechItemDetailScreen({ route, navigation }) {
   const [submittingOffer, setSubmittingOffer] = useState(false);
 
   const fetchItemDetail = async () => {
+    if (!id) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const [itemRes, savedRes] = await Promise.all([
@@ -48,11 +55,13 @@ export default function TechItemDetailScreen({ route, navigation }) {
         api.get('/tech/saved').catch(() => ({ data: { savedTech: [] } }))
       ]);
 
-      const techData = itemRes.data.techItem;
+      const techData = itemRes.data?.techItem || itemRes.data?.data || (itemRes.data?._id ? itemRes.data : null);
       setItem(techData);
 
-      const savedList = savedRes.data.savedTech || [];
-      setIsSaved(savedList.some(s => s._id === techData._id));
+      const savedList = Array.isArray(savedRes.data?.savedTech) ? savedRes.data.savedTech : [];
+      if (techData?._id) {
+        setIsSaved(savedList.some(s => String(s?._id || s) === String(techData._id)));
+      }
     } catch (e) {
       console.error(e);
       toastRef.current?.show('Failed to fetch details', 'error');
@@ -85,24 +94,29 @@ export default function TechItemDetailScreen({ route, navigation }) {
     ]);
   };
 
+  const sellerObj = item?.seller && typeof item.seller === 'object' ? item.seller : null;
+  const ownerId = sellerObj?._id || (typeof item?.seller === 'string' ? item.seller : null) || item?.user?._id || item?.user;
+  const currentUserId = currentUser?._id || currentUser?.id;
+  const isOwner = Boolean(currentUserId && ownerId && String(currentUserId) === String(ownerId));
+
   const handleStartChat = async () => {
-    if (!item?.seller?._id) return;
+    if (isOwner || !ownerId) return;
     try {
       const res = await api.post('/conversations', {
-        recipientId: item.seller._id,
+        recipientId: ownerId,
         context: {
           module: 'tech',
-          refId: item._id
+          refId: item?._id || id
         }
       });
       navigation.navigate('Chat', {
-        conversationId: res.data.conversation._id,
-        recipientId: item.seller._id,
-        recipientName: item.seller.name,
+        conversationId: res.data?.conversation?._id,
+        recipientId: ownerId,
+        recipientName: sellerObj?.name || 'Campus Seller',
         context: {
           module: 'tech',
-          refId: item._id,
-          subject: item.name
+          refId: item?._id || id,
+          subject: item?.name || item?.title || 'Tech Item'
         }
       });
     } catch (err) {
@@ -111,7 +125,42 @@ export default function TechItemDetailScreen({ route, navigation }) {
     }
   };
 
-  const isOwner = item?.seller?._id === currentUser?._id || item?.seller === currentUser?._id;
+  const handleDeletePost = () => {
+    Alert.alert(
+      'Delete Post',
+      'Are you sure you want to permanently delete this post?',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            setDeleting(true);
+            try {
+              await api.delete(`/tech/${id}`);
+              invalidateCache('tech');
+              invalidateCache('profile:');
+              invalidateCache('home:');
+              const prevUser = useAuthStore.getState().user;
+              if (prevUser && typeof prevUser.postsCount === 'number') {
+                useAuthStore.getState().updateUser({ postsCount: Math.max(0, prevUser.postsCount - 1) });
+              }
+              fetchMe().catch(() => {});
+              toastRef.current?.show('Post deleted successfully', 'success');
+              setTimeout(() => {
+                if (navigation.canGoBack()) navigation.goBack();
+                else navigation.navigate('TechMarketplace');
+              }, 350);
+            } catch (err) {
+              toastRef.current?.show(err.response?.data?.error || 'Failed to delete post', 'error');
+            } finally {
+              setDeleting(false);
+            }
+          }
+        }
+      ]
+    );
+  };
 
   const handleOpenOfferSheet = () => {
     if (isOwner) {
@@ -199,26 +248,37 @@ export default function TechItemDetailScreen({ route, navigation }) {
     );
   }
 
-  const condColor = getConditionColor(item.condition);
-  const photosList = item.photos && item.photos.length > 0 ? item.photos : [];
-  const specs = item.specs || {};
-  const checklist = item.workingConditionChecklist || {};
+  const safeTitle = item?.name || item?.title || 'Tech Item';
+  const safePrice = Number(item?.price ?? 0);
+  const sellerName = sellerObj?.name || 'Campus Seller';
+  const resolvedSellerAvatar = resolveMediaUrl(sellerObj?.avatarUrl);
+  const condColor = getConditionColor(item?.condition);
+  const photosList = Array.isArray(item?.photos) ? item.photos.filter(Boolean) : [];
+  const rawSpecs = item?.specs;
+  const specs = rawSpecs && typeof rawSpecs === 'object' && !Array.isArray(rawSpecs) ? rawSpecs : {};
+  const checklist = item?.workingConditionChecklist && typeof item.workingConditionChecklist === 'object'
+    ? item.workingConditionChecklist
+    : {};
   const hasChecklistEntries = Object.values(checklist).some(Boolean);
+  const bundleItems = Array.isArray(item?.bundleItems) ? item.bundleItems : [];
 
-  // Spec Table Rows
-  const specRows = [
-    specs.brand ? { label: 'Brand', value: specs.brand } : null,
-    specs.processor ? { label: 'Processor', value: specs.processor } : null,
-    specs.ram ? { label: 'RAM', value: `${specs.ram} GB` } : null,
-    specs.storage ? { label: 'Storage', value: specs.storage } : null,
-    specs.screenSize ? { label: 'Screen Size', value: specs.screenSize } : null,
-    specs.batteryHealth ? { label: 'Battery Health', value: `${specs.batteryHealth}%` } : null,
-    specs.yearOfPurchase ? { label: 'Year of Purchase', value: specs.yearOfPurchase.toString() } : null,
-    specs.model ? { label: 'Model', value: specs.model } : null,
-    specs.hasStylus !== undefined && item.category === 'Tablet' ? { label: 'Stylus Included', value: specs.hasStylus ? 'Yes' : 'No' } : null,
-    specs.accessoryType ? { label: 'Type', value: specs.accessoryType } : null,
-    specs.compatibleWith ? { label: 'Compatible With', value: specs.compatibleWith } : null
-  ].filter(Boolean);
+  // Spec Table Rows (supports both object specs and array specs)
+  const specRows = Array.isArray(rawSpecs)
+    ? rawSpecs.filter(s => s && (s.label || s.key))
+        .map(s => ({ label: s.label || s.key, value: String(s.value ?? '') }))
+    : [
+        specs.brand ? { label: 'Brand', value: specs.brand } : null,
+        specs.processor ? { label: 'Processor', value: specs.processor } : null,
+        specs.ram ? { label: 'RAM', value: `${specs.ram} GB` } : null,
+        specs.storage ? { label: 'Storage', value: specs.storage } : null,
+        specs.screenSize ? { label: 'Screen Size', value: specs.screenSize } : null,
+        specs.batteryHealth ? { label: 'Battery Health', value: `${specs.batteryHealth}%` } : null,
+        specs.yearOfPurchase ? { label: 'Year of Purchase', value: specs.yearOfPurchase.toString() } : null,
+        specs.model ? { label: 'Model', value: specs.model } : null,
+        specs.hasStylus !== undefined && item?.category === 'Tablet' ? { label: 'Stylus Included', value: specs.hasStylus ? 'Yes' : 'No' } : null,
+        specs.accessoryType ? { label: 'Type', value: specs.accessoryType } : null,
+        specs.compatibleWith ? { label: 'Compatible With', value: specs.compatibleWith } : null
+      ].filter(Boolean);
 
   return (
     <SafeAreaView style={styles.container}>
@@ -227,20 +287,28 @@ export default function TechItemDetailScreen({ route, navigation }) {
         <TouchableOpacity onPress={() => navigation.goBack()} style={styles.iconBtn}>
           <Feather name="arrow-left" size={22} color={colors.text} />
         </TouchableOpacity>
-        <Text style={styles.headerTitle} numberOfLines={1}>{item.name}</Text>
+        <Text style={styles.headerTitle} numberOfLines={1}>{safeTitle}</Text>
         
         <View style={styles.headerRightActions}>
-          <TouchableOpacity onPress={handleToggleSave} style={styles.iconBtn}>
-            <Feather 
-              name="heart" 
-              size={22} 
-              color={isSaved ? colors.danger : colors.text} 
-              style={isSaved && { transform: [{ scale: 1.1 }] }} 
-            />
-          </TouchableOpacity>
-          <TouchableOpacity onPress={handleReport} style={styles.iconBtn}>
-            <Feather name="shield" size={20} color={colors.danger} />
-          </TouchableOpacity>
+          {isOwner ? (
+            <View style={styles.ownerBadgePill}>
+              <Text style={styles.ownerBadgeText}>Your Listing</Text>
+            </View>
+          ) : (
+            <>
+              <TouchableOpacity onPress={handleToggleSave} style={styles.iconBtn}>
+                <Feather 
+                  name="heart" 
+                  size={22} 
+                  color={isSaved ? colors.danger : colors.text} 
+                  style={isSaved && { transform: [{ scale: 1.1 }] }} 
+                />
+              </TouchableOpacity>
+              <TouchableOpacity onPress={handleReport} style={styles.iconBtn}>
+                <Feather name="shield" size={20} color={colors.danger} />
+              </TouchableOpacity>
+            </>
+          )}
         </View>
       </View>
 
@@ -260,7 +328,7 @@ export default function TechItemDetailScreen({ route, navigation }) {
                   setActivePhotoIdx(idx);
                 }}
                 renderItem={({ item: photoUri }) => (
-                  <ExpoImage source={{ uri: photoUri }} style={styles.galleryImage} contentFit="cover" transition={200} />
+                  <ExpoImage source={{ uri: resolveMediaUrl(photoUri) }} style={styles.galleryImage} contentFit="cover" transition={200} />
                 )}
               />
               {photosList.length > 1 && (
@@ -284,23 +352,27 @@ export default function TechItemDetailScreen({ route, navigation }) {
 
         {/* Core Info Glass Card */}
         <GlassCard style={styles.infoCard}>
-          <Text style={styles.nameText}>{item.name}</Text>
+          <Text style={styles.nameText}>{safeTitle}</Text>
           
           <View style={styles.badgesRow}>
-            <View style={styles.categoryBadge}>
-              <Text style={styles.categoryBadgeText}>{item.category}</Text>
-            </View>
-            <View style={[styles.conditionBadge, { backgroundColor: condColor.bg }]}>
-              <Text style={[styles.conditionBadgeText, { color: condColor.text }]}>Condition: {item.condition}</Text>
-            </View>
-            {item.isBundle && (
+            {item?.category ? (
+              <View style={styles.categoryBadge}>
+                <Text style={styles.categoryBadgeText}>{item.category}</Text>
+              </View>
+            ) : null}
+            {item?.condition ? (
+              <View style={[styles.conditionBadge, { backgroundColor: condColor.bg }]}>
+                <Text style={[styles.conditionBadgeText, { color: condColor.text }]}>Condition: {item.condition}</Text>
+              </View>
+            ) : null}
+            {item?.isBundle && (
               <View style={[styles.conditionBadge, { backgroundColor: 'rgba(139, 92, 246, 0.15)' }]}>
                 <Text style={[styles.conditionBadgeText, { color: '#8B5CF6' }]}>Bundle</Text>
               </View>
             )}
           </View>
 
-          <Text style={styles.priceText}>PKR {item.price?.toLocaleString()}</Text>
+          <Text style={styles.priceText}>PKR {safePrice.toLocaleString()}</Text>
         </GlassCard>
 
         {/* Structured Spec Table */}
@@ -402,14 +474,14 @@ export default function TechItemDetailScreen({ route, navigation }) {
         )}
 
         {/* Bundle / Lot Items Breakdown */}
-        {item.isBundle && item.bundleItems && item.bundleItems.length > 0 && (
+        {item?.isBundle && bundleItems.length > 0 && (
           <>
             <Text style={styles.sectionTitle}>Items Included in this Bundle</Text>
             <GlassCard style={styles.bundleCard}>
-              {item.bundleItems.map((bItem, idx) => (
+              {bundleItems.map((bItem, idx) => (
                 <View key={idx} style={styles.bundleRow}>
                   <Feather name="package" size={16} color="#8B5CF6" />
-                  <Text style={styles.bundleText}>{bItem}</Text>
+                  <Text style={styles.bundleText}>{typeof bItem === 'string' ? bItem : (bItem?.name || bItem?.title || 'Item')}</Text>
                 </View>
               ))}
             </GlassCard>
@@ -417,7 +489,7 @@ export default function TechItemDetailScreen({ route, navigation }) {
         )}
 
         {/* Description */}
-        {item.description ? (
+        {item?.description ? (
           <>
             <Text style={styles.sectionTitle}>Description</Text>
             <GlassCard style={styles.descCard}>
@@ -431,22 +503,36 @@ export default function TechItemDetailScreen({ route, navigation }) {
         <GlassCard style={styles.sellerCard}>
           <TouchableOpacity 
             style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: spacing.md }}
-            onPress={() => navigation.navigate('UserProfile', { id: item.seller?._id })}
+            disabled={!ownerId}
+            onPress={() => ownerId && navigation.navigate('UserProfile', { id: ownerId })}
           >
             <View style={styles.avatarPlaceholder}>
-              {item.seller?.avatarUrl ? (
-                <Image source={{ uri: item.seller.avatarUrl }} style={styles.avatarImg} />
+              {resolvedSellerAvatar ? (
+                <ExpoImage source={{ uri: resolvedSellerAvatar }} style={styles.avatarImg} contentFit="cover" />
               ) : (
-                <Text style={styles.avatarLetter}>{item.seller?.name?.charAt(0) || 'U'}</Text>
+                <Text style={styles.avatarLetter}>{sellerName.charAt(0).toUpperCase()}</Text>
               )}
             </View>
             <View style={{ flex: 1 }}>
-              <Text style={styles.sellerName}>{item.seller?.name}</Text>
-              <Text style={styles.sellerSub}>{item.seller?.email}</Text>
-              {item.seller?.communityRating > 0 && (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <Text style={styles.sellerName}>{sellerName}</Text>
+                {isOwner && (
+                  <View style={styles.ownerBadgePill}>
+                    <Text style={styles.ownerBadgeText}>Your Listing</Text>
+                  </View>
+                )}
+              </View>
+              {(sellerObj?.department || sellerObj?.yearOfStudy || sellerObj?.email) ? (
+                <Text style={styles.sellerSub}>
+                  {sellerObj?.department
+                    ? `${sellerObj.department}${sellerObj.yearOfStudy ? ` · ${sellerObj.yearOfStudy}` : ''}`
+                    : sellerObj?.email}
+                </Text>
+              ) : null}
+              {(sellerObj?.communityRating || 0) > 0 && (
                 <View style={styles.ratingRow}>
                   <Feather name="star" size={12} color="#F59E0B" />
-                  <Text style={styles.ratingText}>{item.seller.communityRating.toFixed(1)} Community Rating</Text>
+                  <Text style={styles.ratingText}>{Number(sellerObj.communityRating).toFixed(1)} Community Rating</Text>
                 </View>
               )}
             </View>
@@ -464,7 +550,7 @@ export default function TechItemDetailScreen({ route, navigation }) {
           </View>
         </View>
 
-        {/* Contact & Offer Actions */}
+        {/* Contact & Offer Actions OR Owner Delete Control */}
         {!isOwner ? (
           <View style={styles.actionButtonsRow}>
             <AnimatedButton 
@@ -481,13 +567,18 @@ export default function TechItemDetailScreen({ route, navigation }) {
             />
           </View>
         ) : (
-          <View style={styles.chatActionWrapper}>
-            <AnimatedButton 
-              title="Edit Listing ✏️"
-              onPress={() => toastRef.current?.show('Use My Tech Listings to manage and edit', 'info')}
-              variant="outline"
-              style={{ width: '100%' }}
-            />
+          <View style={styles.ownerActionsContainer}>
+            <TouchableOpacity
+              style={[styles.deletePostBtn, deleting && { opacity: 0.65 }]}
+              onPress={handleDeletePost}
+              disabled={deleting}
+              activeOpacity={0.85}
+            >
+              <Ionicons name="trash-outline" size={18} color="#FFFFFF" />
+              <Text style={styles.deletePostBtnText}>
+                {deleting ? 'Deleting Listing...' : 'Delete Post'}
+              </Text>
+            </TouchableOpacity>
           </View>
         )}
       </ScrollView>
@@ -705,7 +796,34 @@ const styles = StyleSheet.create({
     gap: spacing.md,
     marginTop: spacing.sm
   },
-  chatActionWrapper: { marginTop: spacing.md },
+  ownerActionsContainer: { marginTop: spacing.md },
+  ownerBadgePill: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: radii.full,
+    backgroundColor: '#DBEAFE',
+    borderWidth: 1,
+    borderColor: '#93C5FD',
+  },
+  ownerBadgeText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#1D4ED8',
+  },
+  deletePostBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: '#EF4444',
+    paddingVertical: 14,
+    borderRadius: radii.full,
+  },
+  deletePostBtnText: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: '700',
+  },
 
   // Bottom Sheet Offer Styles
   sheetContent: {
