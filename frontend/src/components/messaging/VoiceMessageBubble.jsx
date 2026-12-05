@@ -20,7 +20,7 @@ let currentActiveController = null;
 export async function stopAllVoicePlayback() {
   if (currentActiveController) {
     try {
-      await currentActiveController.pause();
+      await currentActiveController.stopAndReset();
     } catch {
       // Ignore cleanup errors
     }
@@ -72,6 +72,12 @@ export default function VoiceMessageBubble({
   const subscriptionRef = useRef(null);
   const waveformWidthRef = useRef(0);
   const isMountedRef = useRef(true);
+  const shouldBePlayingRef = useRef(false);
+  const hasFinishedRef = useRef(false);
+  const isHandlingFinishRef = useRef(false);
+  const finishTimerRef = useRef(null);
+  const positionSecRef = useRef(0);
+  const durationSecRef = useRef(Math.max(1, Number(duration) || 0));
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isLoadingAudio, setIsLoadingAudio] = useState(false);
@@ -85,6 +91,11 @@ export default function VoiceMessageBubble({
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      shouldBePlayingRef.current = false;
+      if (finishTimerRef.current) {
+        clearTimeout(finishTimerRef.current);
+        finishTimerRef.current = null;
+      }
       if (currentActiveController?.id === messageId) {
         currentActiveController = null;
       }
@@ -110,50 +121,142 @@ export default function VoiceMessageBubble({
 
   useEffect(() => {
     if (duration > 0 && positionSec === 0) {
-      setDurationSec(Math.max(1, Number(duration) || 0));
+      const safeDur = Math.max(1, Number(duration) || 0);
+      durationSecRef.current = safeDur;
+      setDurationSec(safeDur);
     }
   }, [duration, positionSec]);
 
-  const handlePlaybackStatus = (status) => {
+  const handlePlaybackStatus = async (status) => {
     if (!isMountedRef.current || !status) return;
 
     if (typeof status.duration === 'number' && status.duration > 0) {
+      durationSecRef.current = status.duration;
       setDurationSec(status.duration);
     }
-    if (typeof status.currentTime === 'number') {
-      setPositionSec(status.currentTime);
-    }
-    setIsPlaying(Boolean(status.playing));
 
     if (status.isLoaded && !status.isBuffering) {
       setIsLoadingAudio(false);
     }
 
-    if (status.didJustFinish) {
-      setIsPlaying(false);
-      setPositionSec(0);
-      try {
-        playerRef.current?.seekTo?.(0);
-      } catch {
-        // Ignore seek reset error
-      }
+    const knownDur =
+      typeof status.duration === 'number' && status.duration > 0
+        ? status.duration
+        : durationSecRef.current;
+
+    const reachedEndNaturally =
+      shouldBePlayingRef.current &&
+      Boolean(status.isLoaded) &&
+      !status.loop &&
+      knownDur > 0 &&
+      typeof status.currentTime === 'number' &&
+      status.currentTime >= knownDur - 0.05 &&
+      !status.playing;
+
+    const isFinished =
+      Boolean(status.didJustFinish) ||
+      status.playbackState === 'ended' ||
+      reachedEndNaturally;
+
+    if (isFinished) {
+      if (isHandlingFinishRef.current) return;
+      isHandlingFinishRef.current = true;
+      shouldBePlayingRef.current = false;
+      hasFinishedRef.current = true;
+
       if (currentActiveController?.id === messageId) {
         currentActiveController = null;
       }
+
+      positionSecRef.current = 0;
+      setIsPlaying(false);
+      setIsLoadingAudio(false);
+      setPositionSec(0);
+
+      const activePlayer = playerRef.current;
+      if (activePlayer) {
+        try {
+          activePlayer.loop = false;
+          // Pause before seeking to 0 so ExoPlayer clears playWhenReady and does not loop.
+          activePlayer.pause();
+          await activePlayer.seekTo(0);
+        } catch {
+          // Ignore finish cleanup errors
+        }
+      }
+
+      if (finishTimerRef.current) {
+        clearTimeout(finishTimerRef.current);
+      }
+      finishTimerRef.current = setTimeout(() => {
+        finishTimerRef.current = null;
+        isHandlingFinishRef.current = false;
+        if (isMountedRef.current && !shouldBePlayingRef.current) {
+          positionSecRef.current = 0;
+          setIsPlaying(false);
+          setPositionSec(0);
+        }
+      }, 120);
+      return;
+    }
+
+    if (isHandlingFinishRef.current) return;
+
+    if (shouldBePlayingRef.current || status.playing) {
+      if (typeof status.currentTime === 'number') {
+        positionSecRef.current = status.currentTime;
+        setPositionSec(status.currentTime);
+      }
+      if (status.isLoaded || status.playing) {
+        setIsPlaying(Boolean(status.playing));
+      }
+    } else {
+      setIsPlaying(false);
     }
   };
 
-  const pauseThis = async () => {
+  const pauseThis = async (resetToStart = false) => {
+    shouldBePlayingRef.current = false;
+    if (finishTimerRef.current) {
+      clearTimeout(finishTimerRef.current);
+      finishTimerRef.current = null;
+    }
+    if (resetToStart) {
+      isHandlingFinishRef.current = true;
+      hasFinishedRef.current = false;
+      positionSecRef.current = 0;
+    }
     if (playerRef.current) {
       try {
+        playerRef.current.loop = false;
         playerRef.current.pause();
+        if (resetToStart) {
+          await playerRef.current.seekTo(0);
+        }
       } catch {
-        // Ignore pause errors
+        // Ignore pause/reset errors
       }
+    }
+    if (resetToStart) {
+      isHandlingFinishRef.current = false;
     }
     if (isMountedRef.current) {
       setIsPlaying(false);
+      if (resetToStart) {
+        setPositionSec(0);
+      }
     }
+    if (currentActiveController?.id === messageId) {
+      currentActiveController = null;
+    }
+  };
+
+  const registerActiveController = () => {
+    currentActiveController = {
+      id: messageId,
+      pause: () => pauseThis(false),
+      stopAndReset: () => pauseThis(true),
+    };
   };
 
   const ensureLoadedAndPlay = async () => {
@@ -161,11 +264,17 @@ export default function VoiceMessageBubble({
 
     if (currentActiveController && currentActiveController.id !== messageId) {
       try {
-        await currentActiveController.pause();
+        await currentActiveController.stopAndReset();
       } catch {
-        // Ignore
+        // Ignore preemption errors
       }
     }
+
+    if (finishTimerRef.current) {
+      clearTimeout(finishTimerRef.current);
+      finishTimerRef.current = null;
+    }
+    isHandlingFinishRef.current = false;
 
     if (!playerRef.current) {
       setIsLoadingAudio(true);
@@ -182,17 +291,26 @@ export default function VoiceMessageBubble({
           player.remove();
           return;
         }
+        player.loop = false;
+        player.shouldCorrectPitch = true;
         playerRef.current = player;
         subscriptionRef.current = player.addListener('playbackStatusUpdate', handlePlaybackStatus);
         player.setPlaybackRate(playbackRate, 'high');
+        hasFinishedRef.current = false;
+        shouldBePlayingRef.current = true;
+        registerActiveController();
         player.play();
-        currentActiveController = { id: messageId, pause: pauseThis };
         setIsPlaying(true);
         setIsLoadingAudio(false);
       } catch (err) {
+        shouldBePlayingRef.current = false;
+        if (currentActiveController?.id === messageId) {
+          currentActiveController = null;
+        }
         console.warn('Voice note playback failed:', err?.message || err);
         if (isMountedRef.current) {
           setIsLoadingAudio(false);
+          setIsPlaying(false);
         }
       }
       return;
@@ -200,23 +318,27 @@ export default function VoiceMessageBubble({
 
     try {
       const player = playerRef.current;
-      if (player.playing) {
-        player.pause();
-        setIsPlaying(false);
-        if (currentActiveController?.id === messageId) {
-          currentActiveController = null;
-        }
+      if (player.playing || shouldBePlayingRef.current) {
+        await pauseThis(false);
       } else {
-        const effectiveDur = player.duration > 0 ? player.duration : durationSec;
-        if (player.currentTime >= effectiveDur - 0.15) {
+        const effectiveDur = player.duration > 0 ? player.duration : durationSecRef.current;
+        const currentPos = Math.max(positionSecRef.current, player.currentTime || 0);
+        if (hasFinishedRef.current || currentPos >= effectiveDur - 0.15) {
+          hasFinishedRef.current = false;
+          positionSecRef.current = 0;
+          setPositionSec(0);
           await player.seekTo(0);
         }
+        player.loop = false;
+        player.shouldCorrectPitch = true;
         player.setPlaybackRate(playbackRate, 'high');
+        shouldBePlayingRef.current = true;
+        registerActiveController();
         player.play();
-        currentActiveController = { id: messageId, pause: pauseThis };
         setIsPlaying(true);
       }
     } catch (err) {
+      shouldBePlayingRef.current = false;
       console.warn('Toggle voice playback error:', err?.message || err);
     }
   };
@@ -227,6 +349,7 @@ export default function VoiceMessageBubble({
     setSpeedIndex(nextIdx);
     if (playerRef.current) {
       try {
+        playerRef.current.shouldCorrectPitch = true;
         playerRef.current.setPlaybackRate(nextRate, 'high');
       } catch {
         // Ignore rate error before load
@@ -238,10 +361,15 @@ export default function VoiceMessageBubble({
     if (isSending || !waveformWidthRef.current) return;
     const x = evt?.nativeEvent?.locationX ?? 0;
     const ratio = Math.max(0, Math.min(1, x / waveformWidthRef.current));
-    const targetSec = ratio * durationSec;
+    const targetSec = ratio * durationSecRef.current;
+    hasFinishedRef.current = false;
+    positionSecRef.current = targetSec;
     setPositionSec(targetSec);
     if (playerRef.current) {
       try {
+        if (!shouldBePlayingRef.current) {
+          playerRef.current.pause();
+        }
         await playerRef.current.seekTo(targetSec);
       } catch {
         // Ignore seek errors
