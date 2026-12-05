@@ -184,10 +184,10 @@ router.post('/:id/messages', protect, chatAttachmentUpload, async (req, res, nex
     if (!normalizedText && !attachmentUrl) {
       return res.status(400).json({ error: 'Message text cannot be empty.' });
     }
-    const finalText = normalizedText || 'Sent an image';
-    if (finalText.length > 1000) {
+    if (normalizedText.length > 1000) {
       return res.status(400).json({ error: 'Message text cannot exceed 1000 characters.' });
     }
+    const snippetText = normalizedText || (attachmentUrl ? 'Sent a photo' : '');
 
     const otherParticipantId = conversation.participants
       .find(id => id.toString() !== req.user._id.toString())
@@ -198,7 +198,7 @@ router.post('/:id/messages', protect, chatAttachmentUpload, async (req, res, nex
     const message = new Message({
       conversation: conversation._id,
       sender: req.user._id,
-      text: finalText,
+      text: normalizedText,
       attachment: attachmentUrl || null,
       deliveredTo: recipientOnline ? [otherParticipantId] : [],
       readBy: [req.user._id]
@@ -208,7 +208,7 @@ router.post('/:id/messages', protect, chatAttachmentUpload, async (req, res, nex
 
     // Update conversation lastMessage & unread count
     conversation.lastMessage = {
-      text: finalText,
+      text: snippetText,
       sender: req.user._id,
       createdAt: message.createdAt
     };
@@ -237,7 +237,7 @@ router.post('/:id/messages', protect, chatAttachmentUpload, async (req, res, nex
 
     // Send in-app notification & background push notification if recipient isn't inside this active chat room
     if (otherParticipantId) {
-      const previewBody = finalText.length > 80 ? `${finalText.slice(0, 77)}...` : finalText;
+      const previewBody = snippetText.length > 80 ? `${snippetText.slice(0, 77)}...` : snippetText;
       await createAppNotification({
         userId: otherParticipantId,
         type: 'new_message',

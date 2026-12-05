@@ -13,7 +13,7 @@ const messageSchema = new mongoose.Schema({
   },
   text: {
     type: String,
-    required: true,
+    default: '',
     trim: true,
     maxlength: 2000
   },

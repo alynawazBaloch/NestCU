@@ -12,6 +12,7 @@ import {
   Platform,
   Alert,
   Image,
+  Modal,
   ScrollView
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -43,6 +44,7 @@ export default function ChatScreen({ route, navigation }) {
   const [inputText, setInputText] = useState('');
   const [sending, setSending] = useState(false);
   const [attachedImage, setAttachedImage] = useState(null);
+  const [previewImageUrl, setPreviewImageUrl] = useState(null);
   const [headerAvatarError, setHeaderAvatarError] = useState(false);
 
   // Android keyboard height tracking for reliable WhatsApp-style input lift
@@ -145,7 +147,11 @@ export default function ChatScreen({ route, navigation }) {
         }
         if (senderId === myId) {
           const tempIdx = prev.findIndex(
-            m => typeof m._id === 'string' && m._id.startsWith('temp-') && m.text === msg.text
+            m =>
+              typeof m._id === 'string' &&
+              m._id.startsWith('temp-') &&
+              (m.text || '') === (msg.text || '') &&
+              Boolean(m.attachment) === Boolean(msg.attachment)
           );
           if (tempIdx !== -1) {
             const copy = [...prev];
@@ -268,7 +274,7 @@ export default function ChatScreen({ route, navigation }) {
     emit('typing:stop', { conversationId });
 
     const selectedAsset = attachedImage;
-    const messageText = inputText.trim() || 'Sent an image';
+    const messageText = inputText.trim();
     const previewUri = typeof selectedAsset === 'string' ? selectedAsset : selectedAsset?.uri || null;
 
     // Optimistic message
@@ -380,6 +386,14 @@ export default function ChatScreen({ route, navigation }) {
 
     const tickIconName = isRead || isDelivered ? 'checkmark-done' : 'checkmark';
     const tickColor = isRead ? '#38BDF8' : 'rgba(226, 232, 240, 0.78)';
+    const imageUrl = resolveMediaUrl(item.attachment);
+    const trimmedText = typeof item.text === 'string' ? item.text.trim() : '';
+    const captionText =
+      trimmedText !== '' &&
+      trimmedText !== 'Sent an image' &&
+      trimmedText !== 'Sent an image attachment'
+        ? item.text
+        : null;
 
     return (
       <Animated.View 
@@ -402,12 +416,23 @@ export default function ChatScreen({ route, navigation }) {
             ],
             isGrouped && (isMe ? styles.myGroupedBubble : styles.otherGroupedBubble)
           ]}>
-            {resolveMediaUrl(item.attachment) ? (
-              <Image source={{ uri: resolveMediaUrl(item.attachment) }} style={styles.bubbleImage} />
+            {imageUrl ? (
+              <TouchableOpacity
+                activeOpacity={0.9}
+                onPress={() => setPreviewImageUrl(imageUrl)}
+              >
+                <Image
+                  source={{ uri: imageUrl }}
+                  style={[styles.bubbleImage, !captionText && styles.bubbleImageOnly]}
+                  resizeMode="cover"
+                />
+              </TouchableOpacity>
             ) : null}
-            <Text style={[styles.messageText, isMe ? styles.myMessageText : { color: activeColors.text }]}>
-              {item.text}
-            </Text>
+            {captionText ? (
+              <Text style={[styles.messageText, isMe ? styles.myMessageText : { color: activeColors.text }]}>
+                {captionText}
+              </Text>
+            ) : null}
             <View style={styles.bubbleMetaRow}>
               <Text
                 style={[
@@ -547,15 +572,13 @@ export default function ChatScreen({ route, navigation }) {
       ? Math.max(0, baseContainerHeightRef.current - currentContainerHeight)
       : 0;
   const androidBottomPadding =
-    Platform.OS === 'android'
-      ? keyboardHeight > 0
-        ? Math.max(0, keyboardHeight - osShrink - insets.bottom)
-        : Math.max(8 - insets.bottom, 0)
+    Platform.OS === 'android' && keyboardHeight > 0
+      ? Math.max(0, keyboardHeight - osShrink - insets.bottom)
       : 0;
 
   return (
     <SafeAreaView
-      edges={['top', 'bottom']}
+      edges={['top']}
       onLayout={(e) => {
         const h = e.nativeEvent.layout.height;
         if (keyboardHeight === 0 && h > baseContainerHeightRef.current) {
@@ -858,7 +881,8 @@ export default function ChatScreen({ route, navigation }) {
             styles.inputBar,
             {
               backgroundColor: isDark ? activeColors.surfaceAlt : colors.surface,
-              borderTopColor: activeColors.border
+              borderTopColor: activeColors.border,
+              paddingBottom: Math.max(insets.bottom, 12) + 8,
             }
           ]}
         >
@@ -901,6 +925,35 @@ export default function ChatScreen({ route, navigation }) {
           </TouchableOpacity>
         </View>
       </KeyboardAvoidingView>
+
+      {/* Full-Screen Image Preview Modal */}
+      <Modal
+        visible={Boolean(previewImageUrl)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPreviewImageUrl(null)}
+      >
+        <TouchableOpacity
+          activeOpacity={1}
+          style={styles.previewModalBackdrop}
+          onPress={() => setPreviewImageUrl(null)}
+        >
+          <TouchableOpacity
+            style={styles.previewModalCloseBtn}
+            onPress={() => setPreviewImageUrl(null)}
+            hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+          >
+            <Ionicons name="close" size={26} color="#FFFFFF" />
+          </TouchableOpacity>
+          {previewImageUrl ? (
+            <Image
+              source={{ uri: previewImageUrl }}
+              style={styles.previewModalImage}
+              resizeMode="contain"
+            />
+          ) : null}
+        </TouchableOpacity>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -996,6 +1049,7 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: radii.xs
   },
   bubbleImage: { width: 180, height: 120, borderRadius: radii.md, marginBottom: spacing.xs },
+  bubbleImageOnly: { marginBottom: 4 },
   messageText: { ...typography.body, lineHeight: 20 },
   myMessageText: { color: '#fff' },
   otherMessageText: { color: colors.text },
@@ -1036,35 +1090,58 @@ const styles = StyleSheet.create({
     flexDirection: 'row', 
     alignItems: 'flex-end', 
     gap: spacing.sm, 
-    paddingHorizontal: spacing.base, 
-    paddingVertical: spacing.sm, 
+    paddingHorizontal: 14, 
+    paddingTop: 12,
+    paddingBottom: 20,
     backgroundColor: colors.surface, 
     borderTopWidth: 1, 
     borderTopColor: colors.border 
   },
-  attachBtn: { padding: spacing.xs, marginBottom: 4 },
+  attachBtn: { padding: spacing.xs, marginBottom: 6 },
   chatInput: { 
     flex: 1, 
     backgroundColor: colors.background, 
     borderRadius: radii.xl, 
     borderWidth: 1,
     borderColor: colors.border,
-    paddingHorizontal: spacing.base, 
-    paddingVertical: Platform.OS === 'ios' ? 10 : 8, 
+    paddingHorizontal: 16, 
+    paddingVertical: 10, 
     ...typography.body, 
     color: colors.text,
-    minHeight: 40,
+    minHeight: 44,
     maxHeight: 110,
     textAlignVertical: 'center' 
   },
   sendBtn: { 
-    width: 38, 
-    height: 38, 
+    width: 40, 
+    height: 40, 
     borderRadius: radii.full, 
     backgroundColor: colors.primary, 
     alignItems: 'center', 
     justifyContent: 'center',
-    marginBottom: 1
+    marginBottom: 2
+  },
+  previewModalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.95)',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  previewModalCloseBtn: {
+    position: 'absolute',
+    top: 48,
+    right: 20,
+    zIndex: 10,
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: 'rgba(255,255,255,0.18)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  previewModalImage: {
+    width: '100%',
+    height: '82%',
   },
   sendBtnDisabled: { backgroundColor: colors.textSecondary },
 

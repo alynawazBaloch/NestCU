@@ -89,7 +89,7 @@ export default function MessagesHubScreen({ navigation }) {
           const conv = { ...updatedConvs[convIdx] };
 
           conv.lastMessage = {
-            text: msg.text,
+            text: msg.text || (msg.attachment ? 'Sent a photo' : ''),
             sender: msg.sender?._id || msg.sender,
             createdAt: msg.createdAt
           };
@@ -233,7 +233,7 @@ export default function MessagesHubScreen({ navigation }) {
 
             <View style={styles.rowBody}>
               <Text style={[styles.previewText, isUnread && styles.previewUnread]} numberOfLines={1}>
-                {isLastMsgMine ? 'You: ' : ''}{item.lastMessage?.text || 'No messages yet'}
+                {isLastMsgMine ? 'You: ' : ''}{item.lastMessage?.text || (item.lastMessage?.createdAt ? 'Sent a photo' : 'No messages yet')}
               </Text>
 
               {/* Unread badge & Context Chip */}
