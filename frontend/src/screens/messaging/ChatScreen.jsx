@@ -77,6 +77,15 @@ export default function ChatScreen({ route, navigation }) {
   const flatListRef = useRef(null);
   const myId = toIdStr(currentUser?._id || currentUser?.id);
   const otherId = toIdStr(recipientId);
+  const isGroup = Boolean(conversation?.isGroup);
+  const otherParticipantObj = !isGroup
+    ? (conversation?.participants || []).find((p) => toIdStr(p) && toIdStr(p) !== myId)
+    : null;
+  const resolvedOtherId = toIdStr(otherParticipantObj) || otherId;
+  const displayRecipientName = otherParticipantObj?.name || recipientName || 'Student';
+  const [peerFriendshipStatus, setPeerFriendshipStatus] = useState(null);
+  const [friendBannerDismissed, setFriendBannerDismissed] = useState(false);
+  const [sendingFriendReq, setSendingFriendReq] = useState(false);
 
   useEffect(() => {
     const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
@@ -269,6 +278,16 @@ export default function ChatScreen({ route, navigation }) {
         navigation.goBack();
       }
     };
+    const handleFriendAccepted = (payload) => {
+      if (toIdStr(payload?.user?._id) === resolvedOtherId) {
+        setPeerFriendshipStatus('friends');
+      }
+    };
+    const handleFriendRemoved = (payload) => {
+      if (toIdStr(payload?.userId) === resolvedOtherId) {
+        setPeerFriendshipStatus('none');
+      }
+    };
 
     on('message:new', handleNewMessage);
     on('message:delivered', handleMessageDelivered);
@@ -280,6 +299,8 @@ export default function ChatScreen({ route, navigation }) {
     on('group:deleted', handleGroupLeftOrDeleted);
     on('conversation:request_accepted', handleRequestAccepted);
     on('conversation:request_declined', handleRequestDeclined);
+    on('friend:accepted', handleFriendAccepted);
+    on('friend:removed', handleFriendRemoved);
 
     return () => {
       leaveRoom('conversation', conversationId);
@@ -293,8 +314,10 @@ export default function ChatScreen({ route, navigation }) {
       off('group:deleted', handleGroupLeftOrDeleted);
       off('conversation:request_accepted', handleRequestAccepted);
       off('conversation:request_declined', handleRequestDeclined);
+      off('friend:accepted', handleFriendAccepted);
+      off('friend:removed', handleFriendRemoved);
     };
-  }, [conversationId, isConnected, myId]);
+  }, [conversationId, isConnected, myId, resolvedOtherId]);
 
   // Handle typing emitters
   const handleTextChange = (text) => {
@@ -410,7 +433,36 @@ export default function ChatScreen({ route, navigation }) {
     }
   };
 
-  const isGroup = Boolean(conversation?.isGroup);
+  useEffect(() => {
+    if (isGroup || !resolvedOtherId) return;
+    let active = true;
+    api
+      .get(`/profile/${resolvedOtherId}?limit=1`)
+      .then((res) => {
+        if (!active) return;
+        const st = res.data?.friendshipStatus || res.data?.user?.friendshipStatus || null;
+        if (st) setPeerFriendshipStatus(st);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isGroup, resolvedOtherId]);
+
+  const handleQuickAddFriend = async () => {
+    if (!resolvedOtherId || sendingFriendReq) return;
+    setSendingFriendReq(true);
+    try {
+      const res = await api.post(`/friends/request/${resolvedOtherId}`);
+      setPeerFriendshipStatus(res.data?.status || 'outgoing_pending');
+      invalidateCache('friends:overview');
+      invalidateCache('people:directory');
+    } catch (err) {
+      Alert.alert('Error', err.response?.data?.error || 'Could not send friend request.');
+    } finally {
+      setSendingFriendReq(false);
+    }
+  };
   const groupAdminIds = new Set([
     ...(conversation?.admins || []).map(toIdStr),
     ...(conversation?.createdBy ? [toIdStr(conversation.createdBy)] : []),
@@ -752,13 +804,20 @@ export default function ChatScreen({ route, navigation }) {
         </TouchableOpacity>
         <TouchableOpacity
           style={styles.headerProfileBtn}
-          activeOpacity={isGroup || recipientId ? 0.7 : 1}
-          disabled={!isGroup && !recipientId}
+          activeOpacity={isGroup || resolvedOtherId ? 0.7 : 1}
+          disabled={!isGroup && !resolvedOtherId}
           onPress={() => {
             if (isGroup) {
               navigation.navigate('GroupInfo', { conversationId, initialConversation: conversation });
-            } else if (recipientId) {
-              navigation.navigate('UserProfile', { id: recipientId });
+            } else if (resolvedOtherId) {
+              navigation.navigate('UserProfile', {
+                id: resolvedOtherId,
+                initialUser: otherParticipantObj || {
+                  _id: resolvedOtherId,
+                  name: displayRecipientName,
+                  avatarUrl: recipientAvatar || '',
+                },
+              });
             }
           }}
         >
@@ -826,6 +885,30 @@ export default function ChatScreen({ route, navigation }) {
           <Text style={styles.outgoingReqText}>
             Message request sent — waiting for {recipientName || 'student'} to accept.
           </Text>
+        </View>
+      ) : null}
+
+      {/* Quick Add Friend Shortcut Banner for non-friends */}
+      {!isGroup && peerFriendshipStatus === 'none' && !friendBannerDismissed && resolvedOtherId ? (
+        <View style={styles.quickFriendBanner}>
+          <Ionicons name="person-add-outline" size={14} color="#1D4ED8" />
+          <Text style={styles.quickFriendBannerText} numberOfLines={2}>
+            Not friends yet · Add {displayRecipientName.split(' ')[0]} as a friend to unlock group invites & direct inbox
+          </Text>
+          <TouchableOpacity
+            style={[styles.quickFriendBtn, sendingFriendReq && { opacity: 0.65 }]}
+            onPress={handleQuickAddFriend}
+            disabled={sendingFriendReq}
+            activeOpacity={0.85}
+          >
+            <Text style={styles.quickFriendBtnText}>{sendingFriendReq ? 'Sending...' : 'Add Friend'}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => setFriendBannerDismissed(true)}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          >
+            <Feather name="x" size={15} color="#64748B" />
+          </TouchableOpacity>
         </View>
       ) : null}
 
@@ -1452,6 +1535,34 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
     color: '#1E3A8A',
+  },
+  quickFriendBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#F8FAFC',
+    borderBottomWidth: 1,
+    borderBottomColor: '#E2E8F0',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+  },
+  quickFriendBannerText: {
+    flex: 1,
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: '#334155',
+    lineHeight: 16,
+  },
+  quickFriendBtn: {
+    backgroundColor: '#2563EB',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: radii.full,
+  },
+  quickFriendBtnText: {
+    color: '#FFFFFF',
+    fontSize: 11,
+    fontWeight: '800',
   },
   msgRequestCard: {
     borderTopWidth: 1,

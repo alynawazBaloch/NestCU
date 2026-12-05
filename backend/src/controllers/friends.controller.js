@@ -348,6 +348,17 @@ exports.acceptFriendRequest = async (req, res, next) => {
       return res.status(400).json({ error: `Friend request is already ${requestDoc.status}.` });
     }
 
+    const [fromDoc, toDoc] = await Promise.all([
+      User.findById(requestDoc.from).select('blockedUsers').lean(),
+      User.findById(requestDoc.to).select('blockedUsers').lean(),
+    ]);
+    const isBlocked =
+      fromDoc?.blockedUsers?.some((b) => b.toString() === requestDoc.to.toString()) ||
+      toDoc?.blockedUsers?.some((b) => b.toString() === requestDoc.from.toString());
+    if (isBlocked) {
+      return res.status(403).json({ error: 'Cannot accept friend request due to block settings.' });
+    }
+
     requestDoc.status = 'accepted';
     await requestDoc.save();
 

@@ -260,7 +260,7 @@ export default function PeopleDirectoryScreen({ route, navigation }) {
         <TouchableOpacity
           style={styles.peerMainRow}
           activeOpacity={0.8}
-          onPress={() => navigation.navigate('UserProfile', { id: peer._id })}
+          onPress={() => navigation.navigate('UserProfile', { id: peer._id, initialUser: peer })}
         >
           <View style={styles.avatarWrap}>
             {avatarUri ? (

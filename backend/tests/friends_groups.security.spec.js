@@ -457,4 +457,104 @@ test.describe('NestCU Social Directory, Friend Requests & Group Chat Security Te
     );
     expect(directWithB.length).toBe(1);
   });
+
+  test('8. Public profile exposes exact friendshipStatus, friendRequestId, rollNumber, mutualFriendsCount & enforces block privacy', async ({ request }) => {
+    // Self profile -> friendshipStatus: 'self'
+    const selfRes = await (await request.get(`/api/profile/${userA._id}`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    })).json();
+    expect(selfRes.friendshipStatus).toBe('self');
+    expect(selfRes.user.rollNumber).toBe('FA23-BCS-029');
+    expect(selfRes.user.isVerifiedStudent).toBe(true);
+    expect(selfRes.user.email).toBeUndefined();
+
+    // Non-friend -> 'none'
+    const beforeReq = await (await request.get(`/api/profile/${userB._id}`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    })).json();
+    expect(beforeReq.friendshipStatus).toBe('none');
+    expect(beforeReq.mutualFriendsCount).toBe(0);
+
+    // Make A & C friends, and B & C friends so A and B have 1 mutual friend (C)
+    const frAC = await (await request.post(`/api/friends/request/${userC._id}`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    })).json();
+    await request.post(`/api/friends/accept/${frAC.requestId}`, {
+      headers: { Authorization: `Bearer ${tokenC}` },
+    });
+    const frBC = await (await request.post(`/api/friends/request/${userC._id}`, {
+      headers: { Authorization: `Bearer ${tokenB}` },
+    })).json();
+    await request.post(`/api/friends/accept/${frBC.requestId}`, {
+      headers: { Authorization: `Bearer ${tokenC}` },
+    });
+
+    // A sends friend request to B -> A sees outgoing_pending, B sees incoming_pending + 1 mutual friend
+    const frAB = await (await request.post(`/api/friends/request/${userB._id}`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    })).json();
+    const profAtoB = await (await request.get(`/api/profile/${userB._id}`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    })).json();
+    expect(profAtoB.friendshipStatus).toBe('outgoing_pending');
+    expect(profAtoB.friendRequestId).toBe(frAB.requestId);
+    expect(profAtoB.mutualFriendsCount).toBe(1);
+    expect(profAtoB.friendsCount).toBe(1);
+
+    const profBtoA = await (await request.get(`/api/profile/${userA._id}`, {
+      headers: { Authorization: `Bearer ${tokenB}` },
+    })).json();
+    expect(profBtoA.friendshipStatus).toBe('incoming_pending');
+    expect(profBtoA.friendRequestId).toBe(frAB.requestId);
+
+    // B accepts -> both see 'friends'
+    await request.post(`/api/friends/accept/${frAB.requestId}`, {
+      headers: { Authorization: `Bearer ${tokenB}` },
+    });
+    const profAfter = await (await request.get(`/api/profile/${userB._id}`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    })).json();
+    expect(profAfter.friendshipStatus).toBe('friends');
+
+    // Start conversation A <-> B while unblocked, then B blocks A
+    const convRes = await (await request.post('/api/conversations', {
+      headers: { Authorization: `Bearer ${tokenA}` },
+      data: { recipientId: userB._id, contextType: 'general' },
+    })).json();
+    await request.post(`/api/profile/${userA._id}/block`, {
+      headers: { Authorization: `Bearer ${tokenB}` },
+    });
+
+    // Directory excludes blocked user, profile returns 404, new chat & sending DM & friend request return 403
+    const searchAfterBlock = await (await request.get('/api/friends/search', {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    })).json();
+    expect(searchAfterBlock.users.map((u) => u._id)).not.toContain(userB._id.toString());
+
+    const profBlocked = await request.get(`/api/profile/${userB._id}`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    });
+    expect(profBlocked.status()).toBe(404);
+
+    const newConvBlocked = await request.post('/api/conversations', {
+      headers: { Authorization: `Bearer ${tokenA}` },
+      data: { recipientId: userB._id, contextType: 'general' },
+    });
+    expect(newConvBlocked.status()).toBe(403);
+
+    const msgBlocked = await request.post(`/api/conversations/${convRes.conversation._id}/messages`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+      data: { text: 'Blocked message test' },
+    });
+    expect(msgBlocked.status()).toBe(403);
+
+    // Unfriend check after block -> sending friend request is blocked (403)
+    await request.delete(`/api/friends/${userB._id}`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    });
+    const frBlocked = await request.post(`/api/friends/request/${userB._id}`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    });
+    expect(frBlocked.status()).toBe(403);
+  });
 });

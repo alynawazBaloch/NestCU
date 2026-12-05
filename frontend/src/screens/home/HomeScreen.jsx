@@ -18,8 +18,10 @@ import Animated, {
   FadeInRight
 } from 'react-native-reanimated';
 import { Feather, Ionicons } from '@expo/vector-icons';
+import { useIsFocused } from '@react-navigation/native';
 import { colors, spacing } from '../../theme';
 import { useAuthStore } from '../../store/authStore';
+import { useSocket } from '../../context/SocketContext';
 import { useTabBarScroll } from '../../context/TabBarScrollContext';
 import api, { resolveMediaUrl } from '../../utils/api';
 import { fetchWithCache } from '../../utils/queryCache';
@@ -34,7 +36,9 @@ import NotificationBell from '../../components/common/NotificationBell';
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
 export default function HomeScreen({ navigation }) {
+  const isFocused = useIsFocused();
   const { user } = useAuthStore();
+  const { on, off } = useSocket();
   const { handleTabBarScroll } = useTabBarScroll();
   const [refreshing, setRefreshing] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
@@ -45,6 +49,7 @@ export default function HomeScreen({ navigation }) {
   const [selectedCategory, setSelectedCategory] = useState('Most Viewed');
   const [savedItemIds, setSavedItemIds] = useState(new Set());
   const [avatarError, setAvatarError] = useState(false);
+  const [pendingFriendRequestsCount, setPendingFriendRequestsCount] = useState(0);
   const searchDebounceTimeout = useRef(null);
 
   useEffect(() => {
@@ -77,14 +82,41 @@ export default function HomeScreen({ navigation }) {
     }
   };
 
+  const fetchPendingFriendRequests = async () => {
+    try {
+      const res = await api.get('/friends');
+      const incoming = Array.isArray(res.data?.incomingRequests) ? res.data.incomingRequests : [];
+      setPendingFriendRequestsCount(incoming.length);
+    } catch {
+      // Non-blocking friend badge check
+    }
+  };
+
   useEffect(() => {
     fetchHomeData();
+    fetchPendingFriendRequests();
   }, []);
+
+  useEffect(() => {
+    if (isFocused) {
+      fetchPendingFriendRequests();
+    }
+  }, [isFocused]);
+
+  useEffect(() => {
+    const syncReqBadge = () => fetchPendingFriendRequests();
+    on('friend:request', syncReqBadge);
+    on('friend:accepted', syncReqBadge);
+    return () => {
+      off('friend:request', syncReqBadge);
+      off('friend:accepted', syncReqBadge);
+    };
+  }, [on, off]);
 
   const handleRefresh = async () => {
     setAvatarError(false);
     setRefreshing(true);
-    await fetchHomeData();
+    await Promise.all([fetchHomeData(), fetchPendingFriendRequests()]);
     setRefreshing(false);
   };
 
@@ -308,7 +340,11 @@ export default function HomeScreen({ navigation }) {
           <TouchableOpacity
             activeOpacity={0.85}
             style={styles.peopleModuleCard}
-            onPress={() => navigation.navigate('PeopleDirectory')}
+            onPress={() =>
+              navigation.navigate('PeopleDirectory', {
+                initialTab: pendingFriendRequestsCount > 0 ? 'requests' : 'find',
+              })
+            }
           >
             <View style={styles.peopleIconCircle}>
               <Ionicons name="people" size={24} color="#2563EB" />
@@ -316,8 +352,17 @@ export default function HomeScreen({ navigation }) {
             <View style={styles.peopleTextCol}>
               <View style={styles.peopleTopRow}>
                 <Text style={styles.peopleTitle}>People</Text>
-                <View style={styles.peoplePillTag}>
-                  <Text style={styles.peoplePillTagText}>CAMPUS PEERS</Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  {pendingFriendRequestsCount > 0 ? (
+                    <View style={styles.peopleReqBadge}>
+                      <Text style={styles.peopleReqBadgeText}>
+                        {pendingFriendRequestsCount} new {pendingFriendRequestsCount === 1 ? 'request' : 'requests'}
+                      </Text>
+                    </View>
+                  ) : null}
+                  <View style={styles.peoplePillTag}>
+                    <Text style={styles.peoplePillTagText}>CAMPUS PEERS</Text>
+                  </View>
                 </View>
               </View>
               <Text style={styles.peopleTagline}>Wanna connect with your friends?</Text>
@@ -670,6 +715,17 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: '#4338CA',
     letterSpacing: 0.5,
+  },
+  peopleReqBadge: {
+    backgroundColor: '#EF4444',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 9999,
+  },
+  peopleReqBadgeText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#FFFFFF',
   },
   peopleTagline: {
     fontSize: 13.5,

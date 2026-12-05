@@ -13,14 +13,17 @@ import {
   Platform
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Feather } from '@expo/vector-icons';
+import { useIsFocused } from '@react-navigation/native';
+import { Feather, Ionicons } from '@expo/vector-icons';
 import { Image as ExpoImage } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { colors, typography, radii, getTheme } from '../../theme';
 import FilterChip from '../../components/animated/FilterChip';
 import AnimatedButton from '../../components/animated/AnimatedButton';
 import api, { resolveMediaUrl } from '../../utils/api';
+import { invalidateCache } from '../../utils/queryCache';
 import { useAuthStore } from '../../store/authStore';
+import { useSocket } from '../../context/SocketContext';
 import { triggerHaptic } from '../../utils/haptics';
 
 const USER_PROFILE_TABS = [
@@ -29,23 +32,27 @@ const USER_PROFILE_TABS = [
 ];
 
 export default function UserProfileScreen({ route, navigation }) {
-  const { id } = route.params;
+  const { id, initialUser, user: paramUser } = route.params || {};
+  const seededUser = initialUser || paramUser || null;
+  const isFocused = useIsFocused();
   const { user: authUser, isDark } = useAuthStore();
+  const { on, off } = useSocket();
   const theme = getTheme(isDark);
   const activeColors = theme.colors;
 
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!seededUser);
   const [refreshing, setRefreshing] = useState(false);
   const [isUnavailable, setIsUnavailable] = useState(false);
   const [avatarError, setAvatarError] = useState(false);
 
-  const [profile, setProfile] = useState(null);
+  const [profile, setProfile] = useState(seededUser);
   const [stats, setStats] = useState(null);
   const [listings, setListings] = useState([]);
   const [reviews, setReviews] = useState([]);
   const [hasMoreReviews, setHasMoreReviews] = useState(false);
   const [loadingMoreReviews, setLoadingMoreReviews] = useState(false);
   const [reviewCount, setReviewCount] = useState(0);
+  const [friendBusy, setFriendBusy] = useState(false);
 
   const [activeTab, setActiveTab] = useState('listings');
 
@@ -70,10 +77,20 @@ export default function UserProfileScreen({ route, navigation }) {
   }, [profile?.avatarUrl]);
 
   const fetchPublicProfile = async () => {
+    if (!id) return;
     try {
       setIsUnavailable(false);
       const res = await api.get(`/profile/${id}?limit=10`);
-      setProfile(res.data.user);
+      const fetchedUser = res.data?.user || null;
+      if (fetchedUser) {
+        setProfile({
+          ...fetchedUser,
+          friendshipStatus: res.data?.friendshipStatus ?? fetchedUser.friendshipStatus,
+          friendRequestId: res.data?.friendRequestId ?? fetchedUser.friendRequestId,
+          mutualFriendsCount: res.data?.mutualFriendsCount ?? fetchedUser.mutualFriendsCount,
+          friendsCount: res.data?.friendsCount ?? fetchedUser.friendsCount,
+        });
+      }
       setStats(res.data.stats);
       setListings(res.data.listings || []);
       setReviews(res.data.reviews || []);
@@ -81,7 +98,11 @@ export default function UserProfileScreen({ route, navigation }) {
       setReviewCount(res.data.reviewCount || 0);
     } catch (err) {
       console.warn('Error fetching public profile:', err.response?.data?.error || err.message);
-      setIsUnavailable(true);
+      if (!profile) {
+        setIsUnavailable(true);
+      } else if (err?.response?.status === 404) {
+        setIsUnavailable(true);
+      }
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -89,8 +110,22 @@ export default function UserProfileScreen({ route, navigation }) {
   };
 
   useEffect(() => {
-    fetchPublicProfile();
-  }, [id]);
+    if (isFocused) {
+      fetchPublicProfile();
+    }
+  }, [id, isFocused]);
+
+  useEffect(() => {
+    const syncFriends = () => fetchPublicProfile();
+    on('friend:request', syncFriends);
+    on('friend:accepted', syncFriends);
+    on('friend:removed', syncFriends);
+    return () => {
+      off('friend:request', syncFriends);
+      off('friend:accepted', syncFriends);
+      off('friend:removed', syncFriends);
+    };
+  }, [id, on, off]);
 
   const onRefresh = () => {
     setRefreshing(true);
@@ -113,6 +148,154 @@ export default function UserProfileScreen({ route, navigation }) {
     }
   };
 
+  const invalidateSocialCaches = () => {
+    invalidateCache('friends:overview');
+    invalidateCache('people:directory');
+    invalidateCache('conversations:list');
+  };
+
+  const handleSendFriendRequest = async () => {
+    if (friendBusy || !id) return;
+    triggerHaptic('selection');
+    const prevStatus = profile?.friendshipStatus || 'none';
+    const prevReqId = profile?.friendRequestId || profile?.requestId || null;
+    setProfile((prev) => (prev ? { ...prev, friendshipStatus: 'outgoing_pending' } : prev));
+    setFriendBusy(true);
+    try {
+      const res = await api.post(`/friends/request/${id}`);
+      const nextStatus = res.data?.status || 'outgoing_pending';
+      const nextReqId = res.data?.requestId || null;
+      setProfile((prev) =>
+        prev
+          ? {
+              ...prev,
+              friendshipStatus: nextStatus,
+              friendRequestId: nextReqId,
+              friendsCount: nextStatus === 'friends' ? (prev.friendsCount || 0) + 1 : prev.friendsCount,
+            }
+          : prev
+      );
+      invalidateSocialCaches();
+    } catch (err) {
+      setProfile((prev) =>
+        prev ? { ...prev, friendshipStatus: prevStatus, friendRequestId: prevReqId } : prev
+      );
+      showNotice('Error', err.response?.data?.error || 'Could not send friend request.');
+    } finally {
+      setFriendBusy(false);
+    }
+  };
+
+  const handleCancelFriendRequest = () => {
+    const reqId = profile?.friendRequestId || profile?.requestId;
+    if (!reqId || friendBusy) return;
+    Alert.alert(
+      'Cancel Friend Request',
+      `Cancel your friend request to ${profile?.name || 'this student'}?`,
+      [
+        { text: 'Keep', style: 'cancel' },
+        {
+          text: 'Cancel Request',
+          style: 'destructive',
+          onPress: async () => {
+            setFriendBusy(true);
+            try {
+              await api.delete(`/friends/request/${reqId}`);
+              setProfile((prev) =>
+                prev ? { ...prev, friendshipStatus: 'none', friendRequestId: null, requestId: null } : prev
+              );
+              invalidateSocialCaches();
+            } catch (err) {
+              showNotice('Error', err.response?.data?.error || 'Could not cancel request.');
+            } finally {
+              setFriendBusy(false);
+            }
+          },
+        },
+      ]
+    );
+  };
+
+  const handleAcceptFriendRequest = async () => {
+    const reqId = profile?.friendRequestId || profile?.requestId;
+    if (!reqId || friendBusy) return;
+    setFriendBusy(true);
+    try {
+      await api.post(`/friends/accept/${reqId}`);
+      triggerHaptic('notification');
+      setProfile((prev) =>
+        prev
+          ? {
+              ...prev,
+              friendshipStatus: 'friends',
+              friendRequestId: null,
+              requestId: null,
+              friendsCount: (prev.friendsCount || 0) + 1,
+            }
+          : prev
+      );
+      invalidateSocialCaches();
+    } catch (err) {
+      showNotice('Error', err.response?.data?.error || 'Could not accept friend request.');
+    } finally {
+      setFriendBusy(false);
+    }
+  };
+
+  const handleDeclineFriendRequest = async () => {
+    const reqId = profile?.friendRequestId || profile?.requestId;
+    if (!reqId || friendBusy) return;
+    setFriendBusy(true);
+    try {
+      await api.post(`/friends/decline/${reqId}`);
+      setProfile((prev) =>
+        prev ? { ...prev, friendshipStatus: 'none', friendRequestId: null, requestId: null } : prev
+      );
+      invalidateSocialCaches();
+    } catch (err) {
+      showNotice('Error', err.response?.data?.error || 'Could not decline friend request.');
+    } finally {
+      setFriendBusy(false);
+    }
+  };
+
+  const handleUnfriend = () => {
+    if (friendBusy || !id) return;
+    Alert.alert(
+      'Friends',
+      `Remove ${profile?.name || 'this student'} from your friends list?`,
+      [
+        { text: 'Keep', style: 'cancel' },
+        {
+          text: 'Unfriend',
+          style: 'destructive',
+          onPress: async () => {
+            setFriendBusy(true);
+            try {
+              await api.delete(`/friends/${id}`);
+              setProfile((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      friendshipStatus: 'none',
+                      friendRequestId: null,
+                      requestId: null,
+                      friendsCount: Math.max(0, (prev.friendsCount || 1) - 1),
+                    }
+                  : prev
+              );
+              invalidateSocialCaches();
+            } catch (err) {
+              showNotice('Error', err.response?.data?.error || 'Could not remove friend.');
+            } finally {
+              setFriendBusy(false);
+            }
+          },
+        },
+      ]
+    );
+  };
+
   const handleStartChat = async () => {
     const currentUserId = (authUser?._id || authUser?.id)?.toString();
     if (id?.toString() === currentUserId) {
@@ -127,11 +310,12 @@ export default function UserProfileScreen({ route, navigation }) {
         conversationId: conv._id,
         conversation: conv,
         recipientId: id,
-        recipientName: profile?.name || 'Student'
+        recipientName: profile?.name || 'Student',
+        recipientAvatar: profile?.avatarUrl || '',
       });
     } catch (err) {
       console.error('Error creating conversation:', err);
-      showNotice('Error', 'Failed to start chat.');
+      showNotice('Error', err.response?.data?.error || 'Failed to start chat.');
     }
   };
 
@@ -241,6 +425,12 @@ export default function UserProfileScreen({ route, navigation }) {
   const resolvedAvatarUrl = resolveMediaUrl(profile?.avatarUrl);
   const hasValidAvatar = Boolean(resolvedAvatarUrl && !avatarError);
   const firstLetter = (profile?.name || 'S').trim().charAt(0).toUpperCase();
+  const currentUserId = (authUser?._id || authUser?.id)?.toString();
+  const isSelfProfile =
+    profile?.friendshipStatus === 'self' || (id && currentUserId && id.toString() === currentUserId);
+  const friendshipStatus = profile?.friendshipStatus || 'none';
+  const mutualCount = Number(profile?.mutualFriendsCount || 0);
+  const friendsCount = Number(profile?.friendsCount || 0);
 
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: pageBg }]} edges={['top']}>
@@ -305,10 +495,37 @@ export default function UserProfileScreen({ route, navigation }) {
               )}
             </View>
 
-            <Text style={[styles.userName, { color: activeColors.text }]}>{profile?.name}</Text>
+            <Text style={[styles.userName, { color: activeColors.text }]}>{profile?.name || 'Student'}</Text>
             <Text style={[styles.userSub, { color: activeColors.textSecondary }]}>
-              {profile?.department || 'Student'} · {profile?.yearOfStudy || 'COMSATS Attock'}
+              {profile?.department || 'Student'} · {profile?.yearOfStudy || profile?.year || 'COMSATS Attock'}
             </Text>
+
+            {/* Roll Number & Verified Student Badges */}
+            {(profile?.rollNumber || profile?.isVerifiedStudent) && (
+              <View style={styles.identityBadgesRow}>
+                {profile?.rollNumber ? (
+                  <View style={styles.rollPill}>
+                    <Text style={styles.rollPillText}>{profile.rollNumber}</Text>
+                  </View>
+                ) : null}
+                {profile?.isVerifiedStudent ? (
+                  <View style={styles.verifiedPill}>
+                    <Ionicons name="checkmark-circle" size={13} color="#059669" />
+                    <Text style={styles.verifiedPillText}>CUI Verified</Text>
+                  </View>
+                ) : null}
+              </View>
+            )}
+
+            {/* Mutual Friends & Total Connections Summary */}
+            {!isSelfProfile && (
+              <View style={styles.mutualRow}>
+                <Ionicons name="people-outline" size={14} color={activeColors.textSecondary} />
+                <Text style={[styles.mutualText, { color: activeColors.textSecondary }]}>
+                  {mutualCount} mutual friend{mutualCount === 1 ? '' : 's'} · {friendsCount} friend{friendsCount === 1 ? '' : 's'}
+                </Text>
+              </View>
+            )}
 
             {/* Rating Pill */}
             <TouchableOpacity
@@ -333,16 +550,76 @@ export default function UserProfileScreen({ route, navigation }) {
               </Text>
             </TouchableOpacity>
 
-            {/* Direct message button */}
-            {profile?._id?.toString() !== (authUser?._id || authUser?.id)?.toString() && (
-              <AnimatedButton
-                title={`Message ${profile?.name?.split(' ')[0] || 'Student'}`}
-                icon="message-square"
-                iconPosition="left"
-                variant={isDark ? 'primary' : 'dark'}
-                onPress={handleStartChat}
-                style={styles.messageBtn}
-              />
+            {/* Primary Social Action Row: Friend Controls + Message */}
+            {!isSelfProfile && (
+              <View style={styles.primaryActionsRow}>
+                {friendshipStatus === 'friends' ? (
+                  <TouchableOpacity
+                    style={[styles.friendActionBtn, styles.friendsPillBtn, friendBusy && { opacity: 0.65 }]}
+                    onPress={handleUnfriend}
+                    disabled={friendBusy}
+                    activeOpacity={0.85}
+                  >
+                    <Ionicons name="checkmark-circle" size={16} color="#059669" />
+                    <Text style={styles.friendsPillBtnText}>Friends ✓</Text>
+                  </TouchableOpacity>
+                ) : friendshipStatus === 'outgoing_pending' ? (
+                  <TouchableOpacity
+                    style={[styles.friendActionBtn, styles.requestedPillBtn, friendBusy && { opacity: 0.65 }]}
+                    onPress={handleCancelFriendRequest}
+                    disabled={friendBusy}
+                    activeOpacity={0.85}
+                  >
+                    <Ionicons name="time-outline" size={16} color="#1D4ED8" />
+                    <Text style={styles.requestedPillBtnText}>Requested</Text>
+                  </TouchableOpacity>
+                ) : friendshipStatus === 'incoming_pending' ? (
+                  <View style={styles.incomingActionGroup}>
+                    <TouchableOpacity
+                      style={[styles.friendActionBtn, styles.acceptReqBtn, friendBusy && { opacity: 0.65 }]}
+                      onPress={handleAcceptFriendRequest}
+                      disabled={friendBusy}
+                      activeOpacity={0.85}
+                    >
+                      <Ionicons name="checkmark-circle-outline" size={16} color="#FFFFFF" />
+                      <Text style={styles.addFriendBtnText}>Accept Request</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[styles.declineIconBtn, friendBusy && { opacity: 0.65 }]}
+                      onPress={handleDeclineFriendRequest}
+                      disabled={friendBusy}
+                      activeOpacity={0.85}
+                    >
+                      <Ionicons name="close-outline" size={20} color="#DC2626" />
+                    </TouchableOpacity>
+                  </View>
+                ) : (
+                  <TouchableOpacity
+                    style={[styles.friendActionBtn, styles.addFriendBtn, friendBusy && { opacity: 0.65 }]}
+                    onPress={handleSendFriendRequest}
+                    disabled={friendBusy}
+                    activeOpacity={0.85}
+                  >
+                    <Ionicons name="person-add-outline" size={16} color="#FFFFFF" />
+                    <Text style={styles.addFriendBtnText}>Add Friend</Text>
+                  </TouchableOpacity>
+                )}
+
+                <TouchableOpacity
+                  style={[
+                    styles.chatActionBtn,
+                    {
+                      backgroundColor: isDark ? activeColors.surfaceAlt : '#181A1F',
+                      borderColor: isDark ? activeColors.border : '#181A1F',
+                    },
+                  ]}
+                  onPress={handleStartChat}
+                  activeOpacity={0.85}
+                >
+                  <Ionicons name="chatbubble-outline" size={16} color="#FFFFFF" />
+                  <Text style={styles.chatActionBtnText}>Message</Text>
+                </TouchableOpacity>
+              </View>
             )}
 
             {/* Phone (Shown only if showPhone privacy setting is enabled by that user) */}
@@ -620,6 +897,102 @@ const styles = StyleSheet.create({
   },
   userName: { fontSize: 21, fontWeight: '800', letterSpacing: -0.3 },
   userSub: { fontSize: 13, fontWeight: '500', marginTop: 4 },
+  identityBadgesRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexWrap: 'wrap',
+    gap: 7,
+    marginTop: 9,
+  },
+  rollPill: {
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: radii.full,
+  },
+  rollPillText: { fontSize: 11, fontWeight: '800', color: '#1D4ED8', letterSpacing: 0.3 },
+  verifiedPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: radii.full,
+  },
+  verifiedPillText: { fontSize: 11, fontWeight: '700', color: '#059669' },
+  mutualRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    marginTop: 8,
+  },
+  mutualText: { fontSize: 12.5, fontWeight: '600' },
+  primaryActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    width: '100%',
+    marginTop: 16,
+  },
+  incomingActionGroup: {
+    flex: 1.25,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  friendActionBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    minHeight: 44,
+    paddingHorizontal: 14,
+    borderRadius: radii.full,
+  },
+  addFriendBtn: { backgroundColor: '#2563EB' },
+  acceptReqBtn: { backgroundColor: '#059669' },
+  addFriendBtnText: { color: '#FFFFFF', fontSize: 13.5, fontWeight: '800' },
+  requestedPillBtn: {
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1.5,
+    borderColor: '#BFDBFE',
+  },
+  requestedPillBtnText: { color: '#1D4ED8', fontSize: 13.5, fontWeight: '800' },
+  friendsPillBtn: {
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1.5,
+    borderColor: '#A7F3D0',
+  },
+  friendsPillBtnText: { color: '#059669', fontSize: 13.5, fontWeight: '800' },
+  declineIconBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1.5,
+    borderColor: '#FECACA',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  chatActionBtn: {
+    flex: 0.9,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    minHeight: 44,
+    paddingHorizontal: 14,
+    borderRadius: radii.full,
+    borderWidth: 1.5,
+  },
+  chatActionBtnText: { color: '#FFFFFF', fontSize: 13.5, fontWeight: '800' },
   ratingPill: {
     flexDirection: 'row',
     alignItems: 'center',

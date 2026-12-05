@@ -21,7 +21,7 @@ import { useAuthStore } from '../../store/authStore';
 import { useSocket } from '../../context/SocketContext';
 import { useTabBarScroll } from '../../context/TabBarScrollContext';
 
-export default function MessagesHubScreen({ navigation }) {
+export default function MessagesHubScreen({ route, navigation }) {
   const currentUser = useAuthStore(state => state.user);
   const setUnreadMessagesCount = useAuthStore(state => state.setUnreadMessagesCount);
   const { on, off } = useSocket();
@@ -31,7 +31,10 @@ export default function MessagesHubScreen({ navigation }) {
   const [loading, setLoading] = useState(true);
   const [conversations, setConversations] = useState([]);
   const [search, setSearch] = useState('');
-  const [activeFilter, setActiveFilter] = useState('all'); // 'all' | 'direct' | 'groups' | 'requests'
+  const initialTabParam = route?.params?.initialTab;
+  const [activeFilter, setActiveFilter] = useState(
+    ['all', 'direct', 'groups', 'requests'].includes(initialTabParam) ? initialTabParam : 'all'
+  ); // 'all' | 'direct' | 'groups' | 'requests'
   const [pendingRequestsCount, setPendingRequestsCount] = useState(0);
   const [groupInvites, setGroupInvites] = useState([]);
   const [busyInviteId, setBusyInviteId] = useState(null);
@@ -91,6 +94,13 @@ export default function MessagesHubScreen({ navigation }) {
       // Non-blocking group invite sync
     }
   };
+
+  useEffect(() => {
+    const reqTab = route?.params?.initialTab;
+    if (reqTab && ['all', 'direct', 'groups', 'requests'].includes(reqTab)) {
+      setActiveFilter(reqTab);
+    }
+  }, [route?.params?.initialTab]);
 
   useEffect(() => {
     if (isFocused) {

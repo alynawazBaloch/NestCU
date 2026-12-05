@@ -110,15 +110,30 @@ export default function NotificationsScreen({ navigation }) {
       api.put(`/notifications/${item._id}/read`).catch(() => {});
     }
 
-    const { module, refId, data } = item;
-    if (!refId && !data?.conversationId && !data?.rideId && !data?.bookId && !data?.techItemId) {
-      return;
-    }
+    const { module, type, refId, data } = item;
+    const notifType = type || data?.type;
 
     try {
+      if (notifType === 'friend_request') {
+        navigation.navigate('PeopleDirectory', { initialTab: 'requests' });
+        return;
+      }
+      if (notifType === 'friend_accepted') {
+        navigation.navigate('PeopleDirectory', { initialTab: 'friends' });
+        return;
+      }
+      if (notifType === 'group_invite' || notifType === 'message_request') {
+        navigation.navigate('MainTab', { screen: 'Messages', params: { initialTab: 'requests' } });
+        return;
+      }
+
+      if (!refId && !data?.conversationId && !data?.rideId && !data?.bookId && !data?.techItemId) {
+        return;
+      }
+
       if (module === 'rides' || data?.type === 'ride_request' || data?.type === 'ride_confirmed') {
         navigation.navigate('RideDetail', { id: refId || data?.rideId });
-      } else if (module === 'messages' || data?.conversationId) {
+      } else if (module === 'messages' || data?.conversationId || notifType === 'chat_message') {
         navigation.navigate('Chat', {
           conversationId: refId || data?.conversationId,
           recipientName: item.actor?.name || 'Chat'
@@ -147,6 +162,7 @@ export default function NotificationsScreen({ navigation }) {
     switch (module) {
       case 'rides': return { icon: 'navigation', color: '#2563EB', bg: '#EFF6FF' };
       case 'messages': return { icon: 'message-square', color: '#059669', bg: '#ECFDF5' };
+      case 'friends': return { icon: 'user-plus', color: '#2563EB', bg: '#EFF6FF' };
       case 'books': return { icon: 'book', color: '#D97706', bg: '#FEF3C7' };
       case 'tech': return { icon: 'cpu', color: '#7C3AED', bg: '#F5F3FF' };
       case 'hostels': return { icon: 'home', color: '#0284C7', bg: '#E0F2FE' };

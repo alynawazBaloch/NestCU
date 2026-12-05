@@ -154,10 +154,17 @@ export async function clearPushTokenFromBackend() {
 export function handleNotificationResponse(response) {
   try {
     const data = response?.notification?.request?.content?.data || {};
+    const notifType = data.type || data.module;
     const module = data.module || data.type;
     const refId = data.refId || data.rideId || data.hostelId || data.bookId || data.techId || data.conversationId;
 
-    if (data.conversationId || module === 'chat' || module === 'chat_message') {
+    if (notifType === 'friend_request') {
+      navigate('PeopleDirectory', { initialTab: 'requests' });
+    } else if (notifType === 'friend_accepted') {
+      navigate('PeopleDirectory', { initialTab: 'friends' });
+    } else if (notifType === 'group_invite' || notifType === 'message_request') {
+      navigate('MainTab', { screen: 'Messages', params: { initialTab: 'requests' } });
+    } else if (data.conversationId || module === 'chat' || module === 'chat_message' || notifType === 'new_message') {
       navigate('Chat', {
         conversationId: data.conversationId || refId,
         recipientName: data.senderName || 'Student',

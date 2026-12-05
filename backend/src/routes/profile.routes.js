@@ -23,6 +23,7 @@ const StudyGroup = require('../models/StudyGroup');
 const Conversation = require('../models/Conversation');
 const SavedSearch = require('../models/SavedSearch');
 const Notification = require('../models/Notification');
+const FriendRequest = require('../models/FriendRequest');
 
 // Pakistani phone regex and normalizer
 const isValidPakistaniPhone = (val) => {
@@ -843,7 +844,7 @@ router.get('/:id', protect, async (req, res, next) => {
 
     const [targetUser, currentUser] = await Promise.all([
       User.findById(targetUserId).lean(),
-      User.findById(req.user._id).select('blockedUsers').lean()
+      User.findById(req.user._id).select('blockedUsers friends').lean()
     ]);
 
     // If target is suspended, banned, inactive, or soft-deleted, return 404 Account unavailable
@@ -864,7 +865,16 @@ router.get('/:id', protect, async (req, res, next) => {
       revFilter._id = { $lt: req.query.before };
     }
 
-    const [stats, booksListings, techListings, allReviews, revItems] = await Promise.all([
+    const meIdStr = req.user._id.toString();
+    const targetIdStr = targetUser._id.toString();
+    const isSelf = meIdStr === targetIdStr;
+    const myFriendsSet = new Set((currentUser?.friends || []).map(f => f.toString()));
+    const targetFriendsArr = (targetUser.friends || []).map(f => f.toString());
+    const mutualFriendsCount = isSelf
+      ? 0
+      : targetFriendsArr.filter(fid => myFriendsSet.has(fid)).length;
+
+    const [stats, booksListings, techListings, allReviews, revItems, pendingFriendReq] = await Promise.all([
       computeUserProfileStats(targetUserId),
       Book.find({ seller: targetUserId, isDeleted: false, status: 'available' }).limit(3).lean(),
       TechItem.find({ seller: targetUserId, isDeleted: false, status: 'available' }).limit(3).lean(),
@@ -873,8 +883,37 @@ router.get('/:id', protect, async (req, res, next) => {
         .populate('author', 'name avatarUrl')
         .sort({ _id: -1 })
         .limit(revLimit + 1)
-        .lean()
+        .lean(),
+      isSelf || myFriendsSet.has(targetIdStr)
+        ? Promise.resolve(null)
+        : FriendRequest.findOne({
+            status: 'pending',
+            $or: [
+              { from: req.user._id, to: targetUserId },
+              { from: targetUserId, to: req.user._id }
+            ]
+          }).lean()
     ]);
+
+    let friendshipStatus = 'none';
+    let friendRequestId = null;
+    if (isSelf) {
+      friendshipStatus = 'self';
+    } else if (myFriendsSet.has(targetIdStr)) {
+      friendshipStatus = 'friends';
+    } else if (pendingFriendReq) {
+      friendRequestId = pendingFriendReq._id;
+      friendshipStatus = pendingFriendReq.from.toString() === meIdStr
+        ? 'outgoing_pending'
+        : 'incoming_pending';
+    }
+
+    const extractedRollNumber = targetUser.rollNumber
+      ? String(targetUser.rollNumber).trim().toUpperCase()
+      : (targetUser.email ? String(targetUser.email).split('@')[0].trim().toUpperCase() : '');
+    const isVerifiedStudent = Boolean(
+      typeof targetUser.email === 'string' && targetUser.email.toLowerCase().endsWith('@cuiatk.edu.pk')
+    );
 
     const reviewCount = allReviews.length;
     const avgRating = reviewCount > 0 
@@ -885,15 +924,22 @@ router.get('/:id', protect, async (req, res, next) => {
     const hasMoreReviews = revItems.length > revLimit;
     const reviews = hasMoreReviews ? revItems.slice(0, revLimit) : revItems;
 
-    // Strict allowlist: ONLY name, avatarUrl, department, yearOfStudy, communityRating
+    // Strict allowlist: ONLY name, avatarUrl, rollNumber, department, yearOfStudy, communityRating, social metadata
     // NEVER email, privacySettings, gender, emergency contact, push token, status, role
     const responseUser = {
       _id: targetUser._id,
       name: targetUser.name,
       avatarUrl: targetUser.avatarUrl,
+      rollNumber: extractedRollNumber,
+      isVerifiedStudent,
       department: targetUser.department,
       yearOfStudy: targetUser.yearOfStudy,
-      communityRating: roundedRating
+      communityRating: roundedRating,
+      friendsCount: targetFriendsArr.length,
+      mutualFriendsCount,
+      friendshipStatus,
+      friendRequestId,
+      isBlocked: false
     };
 
     // Return phone ONLY when that user's showPhone is true
@@ -903,6 +949,11 @@ router.get('/:id', protect, async (req, res, next) => {
 
     res.status(200).json({
       user: responseUser,
+      friendshipStatus,
+      friendRequestId,
+      mutualFriendsCount,
+      friendsCount: targetFriendsArr.length,
+      isBlocked: false,
       stats,
       listings: [
         ...booksListings.map(b => ({ ...b, itemType: 'book' })),

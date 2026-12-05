@@ -709,8 +709,9 @@ export default function GroupInfoScreen({ route, navigation }) {
                   style={styles.sheetActionRow}
                   onPress={() => {
                     const id = toIdStr(selectedMember);
+                    const picked = selectedMember;
                     setSelectedMember(null);
-                    navigation.navigate('UserProfile', { id });
+                    navigation.navigate('UserProfile', { id, initialUser: picked });
                   }}
                 >
                   <Feather name="user" size={18} color={activeColors.textSecondary} />

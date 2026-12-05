@@ -480,11 +480,17 @@ router.post('/', protect, async (req, res, next) => {
     }
 
     const [senderUser, targetUser] = await Promise.all([
-      User.findById(req.user._id).select('friends'),
-      User.findById(targetUserId).select('friends status'),
+      User.findById(req.user._id).select('friends blockedUsers'),
+      User.findById(targetUserId).select('friends status blockedUsers'),
     ]);
     if (!targetUser) {
       return res.status(404).json({ error: 'Recipient student not found.' });
+    }
+    const isBlocked =
+      senderUser?.blockedUsers?.some((b) => b.toString() === targetUserId.toString()) ||
+      targetUser?.blockedUsers?.some((b) => b.toString() === req.user._id.toString());
+    if (isBlocked) {
+      return res.status(403).json({ error: 'Cannot start a conversation with this user.' });
     }
 
     const workModules = new Set(['ride', 'hostel', 'book', 'tech']);
@@ -1167,8 +1173,21 @@ router.post('/:id/messages', protect, chatAttachmentUpload, async (req, res, nex
       return res.status(403).json({ error: 'Only group admins can send messages in this group.' });
     }
 
-    // For 1-on-1 Message Requests: block declined threads, auto-activate if recipient replies
+    // For 1-on-1 Message Requests: enforce block privacy, block declined threads, auto-activate if recipient replies
     if (!conversation.isGroup) {
+      const otherPeerId = conversation.participants.map((id) => id.toString()).find((id) => id !== meStr);
+      if (otherPeerId) {
+        const [senderDoc, peerDoc] = await Promise.all([
+          User.findById(req.user._id).select('blockedUsers').lean(),
+          User.findById(otherPeerId).select('blockedUsers').lean(),
+        ]);
+        const isBlocked =
+          senderDoc?.blockedUsers?.some((b) => b.toString() === otherPeerId) ||
+          peerDoc?.blockedUsers?.some((b) => b.toString() === meStr);
+        if (isBlocked) {
+          return res.status(403).json({ error: 'Cannot send message to this user.' });
+        }
+      }
       if (conversation.requestStatus === 'declined') {
         return res.status(403).json({ error: 'This message request was declined.' });
       }
