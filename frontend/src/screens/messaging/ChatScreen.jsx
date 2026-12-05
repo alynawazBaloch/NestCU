@@ -624,7 +624,7 @@ export default function ChatScreen({ route, navigation }) {
     const idx = messages.findIndex((m) => toIdStr(m._id) === targetStr);
     if (idx === -1) return;
     try {
-      flatListRef.current?.scrollToIndex({ index: idx, animated: true, viewPosition: 0.4 });
+      flatListRef.current?.scrollToIndex({ index: idx, animated: true, viewPosition: 0.5 });
       setHighlightedMsgId(targetStr);
       if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
       highlightTimerRef.current = setTimeout(() => {
@@ -1274,10 +1274,10 @@ export default function ChatScreen({ route, navigation }) {
                       styles.quotedBlock,
                       {
                         backgroundColor: isMe
-                          ? 'rgba(255, 255, 255, 0.16)'
+                          ? 'rgba(255, 255, 255, 0.18)'
                           : isDark
-                            ? 'rgba(15, 23, 42, 0.65)'
-                            : '#F1F5F9',
+                            ? 'rgba(10, 132, 255, 0.16)'
+                            : 'rgba(0, 122, 255, 0.08)',
                         borderLeftColor: isMe ? '#FFFFFF' : (isDark ? '#0A84FF' : '#007AFF'),
                       },
                     ]}
@@ -1897,7 +1897,7 @@ export default function ChatScreen({ route, navigation }) {
             }}
             onScrollToIndexFailed={({ index }) => {
               setTimeout(() => {
-                flatListRef.current?.scrollToIndex({ index, animated: true, viewPosition: 0.4 });
+                flatListRef.current?.scrollToIndex({ index, animated: true, viewPosition: 0.5 });
               }, 120);
             }}
           />
@@ -1961,13 +1961,20 @@ export default function ChatScreen({ route, navigation }) {
             ]}
           >
             <View style={[styles.composerContextAccent, { backgroundColor: isDark ? '#0A84FF' : '#007AFF' }]} />
+            {(replyToMessage.attachment || replyToMessage.imageUrl) && !replyToMessage.audioUrl ? (
+              <Image
+                source={{ uri: resolveMediaUrl(replyToMessage.attachment || replyToMessage.imageUrl) }}
+                style={styles.replyBannerThumb}
+                resizeMode="cover"
+              />
+            ) : null}
             <View style={styles.composerContextTextCol}>
               <Text style={[styles.composerContextTitle, { color: isDark ? '#0A84FF' : '#007AFF' }]} numberOfLines={1}>
-                Replying to {toIdStr(replyToMessage.sender) === myId ? 'You' : (replyToMessage.sender?.name || 'Student')}
+                Replying to {toIdStr(replyToMessage.sender) === myId ? 'You' : (replyToMessage.sender?.name || 'Message')}
               </Text>
               <Text style={[styles.composerContextSnippet, { color: activeColors.textSecondary }]} numberOfLines={1}>
                 {replyToMessage.type === 'audio' || replyToMessage.audioUrl
-                  ? '🎤 Voice message'
+                  ? `🎤 Voice message (${formatTimer(Math.round(Number(replyToMessage.audioDuration) || 0))})`
                   : (replyToMessage.attachment || replyToMessage.imageUrl)
                     ? (replyToMessage.text?.trim() ? `📷 ${replyToMessage.text.trim()}` : '📷 Photo')
                     : replyToMessage.text}
@@ -2460,6 +2467,11 @@ const styles = StyleSheet.create({
     width: 3,
     height: 32,
     borderRadius: 2,
+  },
+  replyBannerThumb: {
+    width: 34,
+    height: 34,
+    borderRadius: 6,
   },
   composerContextTextCol: {
     flex: 1,

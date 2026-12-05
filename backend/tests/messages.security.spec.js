@@ -385,5 +385,40 @@ test.describe('NestCU Messaging Subsystem Security & Boundary Tests', () => {
       data: { text: 'Too late edit' },
     });
     expect(expiredEdit.status()).toBe(403);
+
+    // 9. Normal 1-on-1 Direct Chat Delete for Me & Delete for Everyone
+    const fwdMsgId = fwdBody.messages[0]._id;
+    const directDelMe = await request.post(`/api/conversations/${targetConv._id}/messages/${fwdMsgId}/delete`, {
+      headers: { Authorization: `Bearer ${tokenB}` },
+      data: { mode: 'me' },
+    });
+    expect(directDelMe.status()).toBe(200);
+    expect((await directDelMe.json()).mode).toBe('me');
+
+    const bDirectMsgs = (await (await request.get(`/api/conversations/${targetConv._id}/messages`, {
+      headers: { Authorization: `Bearer ${tokenB}` },
+    })).json()).messages;
+    expect(bDirectMsgs.some((m) => m._id === fwdMsgId)).toBe(false);
+
+    const aDirectMsgs = (await (await request.get(`/api/conversations/${targetConv._id}/messages`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    })).json()).messages;
+    expect(aDirectMsgs.some((m) => m._id === fwdMsgId)).toBe(true);
+
+    const directDelEveryoneForbidden = await request.post(`/api/conversations/${targetConv._id}/messages/${fwdMsgId}/delete`, {
+      headers: { Authorization: `Bearer ${tokenB}` },
+      data: { mode: 'everyone' },
+    });
+    expect(directDelEveryoneForbidden.status()).toBe(403);
+
+    const directDelEveryone = await request.post(`/api/conversations/${targetConv._id}/messages/${fwdMsgId}/delete`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+      data: { mode: 'everyone' },
+    });
+    expect(directDelEveryone.status()).toBe(200);
+    expect((await directDelEveryone.json()).mode).toBe('everyone');
+
+    const refreshedDirectConv = await Conversation.findById(targetConv._id).lean();
+    expect(refreshedDirectConv.lastMessage.text).toBe('🚫 This message was deleted');
   });
 });
