@@ -157,6 +157,192 @@ const emitGroupSystemMessage = async (conversation, actorUser, text) => {
   return populatedSys;
 };
 
+const EDIT_WINDOW_MS = 15 * 60 * 1000;
+
+const enrichMessageDoc = (m) => {
+  if (!m || typeof m !== 'object') return m;
+  if (m.sender && typeof m.sender === 'object') {
+    m.sender.rollNumber = extractRollNumber(m.sender);
+  }
+  if (m.replyTo && typeof m.replyTo === 'object') {
+    if (m.replyTo.sender && typeof m.replyTo.sender === 'object') {
+      m.replyTo.sender.rollNumber = extractRollNumber(m.replyTo.sender);
+    }
+    if (m.replyTo.attachment && !m.replyTo.imageUrl) {
+      m.replyTo.imageUrl = m.replyTo.attachment;
+    }
+  }
+  if (Array.isArray(m.reactions)) {
+    m.reactions = m.reactions.map((r) => ({
+      ...r,
+      user:
+        r?.user && typeof r.user === 'object'
+          ? { ...r.user, rollNumber: extractRollNumber(r.user) }
+          : r?.user,
+    }));
+  }
+  if (m.attachment && !m.imageUrl) {
+    m.imageUrl = m.attachment;
+  }
+  return m;
+};
+
+const fetchPopulatedMessage = async (messageId) => {
+  const doc = await Message.findById(messageId)
+    .populate('sender', PART_FIELDS)
+    .populate({
+      path: 'replyTo',
+      select: 'text type attachment audioUrl audioDuration deletedForEveryone sender',
+      populate: { path: 'sender', select: 'name rollNumber email avatarUrl' },
+    })
+    .populate('reactions.user', 'name rollNumber email avatarUrl')
+    .lean();
+  return enrichMessageDoc(doc);
+};
+
+const buildSnippetForConversation = (msg) => {
+  if (!msg) return '';
+  if (msg.deletedForEveryone) return '🚫 This message was deleted';
+  if (msg.type === 'audio' || msg.audioUrl) return '🎤 Voice message';
+  if (msg.text && msg.text.trim()) return msg.text.trim();
+  if (msg.attachment || msg.imageUrl) return 'Sent a photo';
+  return '';
+};
+
+const syncConversationLastMessagePreview = async (conversation, modifiedMsg) => {
+  const latest = await Message.findOne({ conversation: conversation._id })
+    .sort({ createdAt: -1 })
+    .select('_id')
+    .lean();
+  if (!latest || latest._id.toString() !== modifiedMsg._id.toString()) {
+    return;
+  }
+  conversation.lastMessage = {
+    text: buildSnippetForConversation(modifiedMsg),
+    sender: modifiedMsg.sender,
+    createdAt: modifiedMsg.createdAt,
+  };
+  await conversation.save();
+  const updatePayload = {
+    conversationId: conversation._id.toString(),
+    lastMessage: conversation.lastMessage,
+  };
+  emitToRoom(`conversation:${conversation._id}`, 'conversation:updated', updatePayload);
+  for (const pid of conversation.participants || []) {
+    const pidStr = pid.toString();
+    if (!isUserInRoom(`conversation:${conversation._id}`, pidStr)) {
+      emitToUser(pidStr, 'conversation:updated', updatePayload);
+    }
+  }
+};
+
+const notifyAndBroadcastMessage = async (
+  conversation,
+  populatedMessage,
+  snippetText,
+  isAudioMessage,
+  actorUser,
+  otherParticipantIds,
+  onlineParticipantIds
+) => {
+  emitToRoom(`conversation:${conversation._id}`, 'message:new', populatedMessage);
+  for (const pid of otherParticipantIds) {
+    if (!isUserInRoom(`conversation:${conversation._id}`, pid)) {
+      emitToUser(pid, 'message:new', populatedMessage);
+    }
+  }
+
+  for (const pid of onlineParticipantIds) {
+    emitToRoom(`conversation:${conversation._id}`, 'message:delivered', {
+      conversationId: conversation._id.toString(),
+      messageIds: [populatedMessage._id.toString()],
+      userId: pid,
+    });
+  }
+
+  const previewBody = snippetText.length > 80 ? `${snippetText.slice(0, 77)}...` : snippetText;
+  const pushMessageBody = isAudioMessage ? '🎤 Sent a voice message' : previewBody;
+  const senderName = actorUser.name || 'Student';
+  const offlineOfRoomIds = otherParticipantIds.filter(
+    (pid) => !isUserInRoom(`conversation:${conversation._id}`, pid)
+  );
+
+  if (conversation.isGroup) {
+    const groupTitle = conversation.groupName || 'Group Message';
+    const groupBody = `${senderName}: ${previewBody}`;
+
+    await Promise.all(
+      otherParticipantIds.map((pid) =>
+        createAppNotification({
+          userId: pid,
+          type: 'new_message',
+          module: 'messages',
+          title: groupTitle,
+          body: isAudioMessage ? `${senderName}: 🎤 Sent a voice message` : groupBody,
+          refId: conversation._id,
+          actor: actorUser._id,
+          data: { conversationId: conversation._id.toString(), type: 'chat', module: 'messages', isGroup: true },
+          preferenceKey: 'newMessages',
+          skipPush: true,
+        })
+      )
+    );
+
+    if (offlineOfRoomIds.length > 0) {
+      await sendPush(
+        offlineOfRoomIds,
+        {
+          title: groupTitle,
+          body: isAudioMessage ? `${senderName}: 🎤 Sent a voice message` : groupBody,
+          data: {
+            conversationId: conversation._id.toString(),
+            type: 'chat',
+            module: 'messages',
+            isGroup: true,
+            senderName,
+          },
+          channelId: 'messages',
+        },
+        'newMessages'
+      );
+    }
+  } else if (otherParticipantIds.length > 0) {
+    const otherParticipantId = otherParticipantIds[0];
+    const isPendingRequest = conversation.requestStatus === 'pending';
+    await createAppNotification({
+      userId: otherParticipantId,
+      type: 'new_message',
+      module: 'messages',
+      title: isPendingRequest ? `Message Request from ${senderName}` : `${senderName}: 💬 New Message`,
+      body: pushMessageBody,
+      refId: conversation._id,
+      actor: actorUser._id,
+      data: { conversationId: conversation._id.toString(), type: 'chat', module: 'messages', isRequest: isPendingRequest },
+      preferenceKey: 'newMessages',
+      skipPush: true,
+    });
+
+    if (offlineOfRoomIds.includes(otherParticipantId)) {
+      await sendPush(
+        [otherParticipantId],
+        {
+          title: isPendingRequest ? `Message Request · ${senderName}` : (senderName || 'New Message'),
+          body: pushMessageBody,
+          data: {
+            conversationId: conversation._id.toString(),
+            type: 'chat',
+            module: 'messages',
+            senderName,
+            isRequest: isPendingRequest,
+          },
+          channelId: 'messages',
+        },
+        'newMessages'
+      );
+    }
+  }
+};
+
 // GET /api/conversations - list all direct & group conversations for user
 router.get('/', protect, async (req, res, next) => {
   try {
@@ -1113,15 +1299,22 @@ router.get('/:id/messages', protect, async (req, res, next) => {
       return res.status(403).json({ error: 'You are not authorized to view this conversation.' });
     }
 
-    const messages = await Message.find({ conversation: conversation._id })
+    const messages = await Message.find({
+      conversation: conversation._id,
+      deletedFor: { $ne: req.user._id },
+    })
       .populate('sender', PART_FIELDS)
+      .populate({
+        path: 'replyTo',
+        select: 'text type attachment audioUrl audioDuration deletedForEveryone sender',
+        populate: { path: 'sender', select: 'name rollNumber email avatarUrl' },
+      })
+      .populate('reactions.user', 'name rollNumber email avatarUrl')
       .sort({ createdAt: 1 })
       .lean();
 
     for (const m of messages) {
-      if (m.sender && typeof m.sender === 'object') {
-        m.sender.rollNumber = extractRollNumber(m.sender);
-      }
+      enrichMessageDoc(m);
     }
 
     // Mark incoming undelivered messages as delivered when recipient fetches the thread
@@ -1135,9 +1328,14 @@ router.get('/:id/messages', protect, async (req, res, next) => {
       .map((m) => m._id);
 
     if (undeliveredIds.length > 0) {
+      const deliveredAt = new Date();
       await Message.updateMany(
         { _id: { $in: undeliveredIds } },
         { $addToSet: { deliveredTo: req.user._id } }
+      );
+      await Message.updateMany(
+        { _id: { $in: undeliveredIds }, 'deliveryReceipts.user': { $ne: req.user._id } },
+        { $push: { deliveryReceipts: { user: req.user._id, deliveredAt } } }
       );
       for (const msg of messages) {
         if (undeliveredIds.some((id) => id.toString() === msg._id.toString())) {
@@ -1148,6 +1346,7 @@ router.get('/:id/messages', protect, async (req, res, next) => {
         conversationId: conversation._id.toString(),
         messageIds: undeliveredIds.map((id) => id.toString()),
         userId: req.user._id.toString(),
+        deliveredAt,
       });
     }
 
@@ -1198,7 +1397,7 @@ router.post('/:id/messages', protect, chatAttachmentUpload, async (req, res, nex
       }
     }
 
-    const { text, attachment, audioDuration, waveform } = req.body;
+    const { text, attachment, audioDuration, waveform, replyTo } = req.body;
     const uploadedAudioFile = req.files?.audio?.[0] || null;
     const uploadedImageFile =
       req.file ||
@@ -1271,6 +1470,20 @@ router.post('/:id/messages', protect, chatAttachmentUpload, async (req, res, nex
       ? '🎤 Voice message'
       : (normalizedText || (attachmentUrl ? 'Sent a photo' : ''));
 
+    let replyToId = null;
+    if (replyTo && mongoose.isValidObjectId(replyTo)) {
+      const replyTarget = await Message.findOne({
+        _id: replyTo,
+        conversation: conversation._id,
+        deletedFor: { $ne: req.user._id },
+      })
+        .select('_id')
+        .lean();
+      if (replyTarget) {
+        replyToId = replyTarget._id;
+      }
+    }
+
     const otherParticipantIds = conversation.participants
       .map((id) => id.toString())
       .filter((id) => id !== meStr);
@@ -1286,7 +1499,9 @@ router.post('/:id/messages', protect, chatAttachmentUpload, async (req, res, nex
       audioUrl: isAudioMessage ? audioUrl : '',
       audioDuration: sanitizedAudioDuration,
       waveform: parsedWaveform,
+      replyTo: replyToId,
       deliveredTo: onlineParticipantIds,
+      deliveryReceipts: onlineParticipantIds.map((pid) => ({ user: pid, deliveredAt: new Date() })),
       readBy: [req.user._id],
     });
 
@@ -1305,110 +1520,17 @@ router.post('/:id/messages', protect, chatAttachmentUpload, async (req, res, nex
 
     await conversation.save();
 
-    const populatedMessage = await Message.findById(message._id)
-      .populate('sender', PART_FIELDS)
-      .lean();
-    if (populatedMessage?.sender) {
-      populatedMessage.sender.rollNumber = extractRollNumber(populatedMessage.sender);
-    }
+    const populatedMessage = await fetchPopulatedMessage(message._id);
 
-    // Broadcast to room + directly to participants browsing MessagesHubScreen
-    emitToRoom(`conversation:${conversation._id}`, 'message:new', populatedMessage);
-    for (const pid of otherParticipantIds) {
-      if (!isUserInRoom(`conversation:${conversation._id}`, pid)) {
-        emitToUser(pid, 'message:new', populatedMessage);
-      }
-    }
-
-    for (const pid of onlineParticipantIds) {
-      emitToRoom(`conversation:${conversation._id}`, 'message:delivered', {
-        conversationId: conversation._id.toString(),
-        messageIds: [message._id.toString()],
-        userId: pid,
-      });
-    }
-
-    const previewBody = snippetText.length > 80 ? `${snippetText.slice(0, 77)}...` : snippetText;
-    const pushMessageBody = isAudioMessage ? '🎤 Sent a voice message' : previewBody;
-    const senderName = req.user.name || 'Student';
-    const offlineOfRoomIds = otherParticipantIds.filter(
-      (pid) => !isUserInRoom(`conversation:${conversation._id}`, pid)
+    await notifyAndBroadcastMessage(
+      conversation,
+      populatedMessage,
+      snippetText,
+      isAudioMessage,
+      req.user,
+      otherParticipantIds,
+      onlineParticipantIds
     );
-
-    if (conversation.isGroup) {
-      const groupTitle = conversation.groupName || 'Group Message';
-      const groupBody = `${senderName}: ${previewBody}`;
-
-      await Promise.all(
-        otherParticipantIds.map((pid) =>
-          createAppNotification({
-            userId: pid,
-            type: 'new_message',
-            module: 'messages',
-            title: groupTitle,
-            body: isAudioMessage ? `${senderName}: 🎤 Sent a voice message` : groupBody,
-            refId: conversation._id,
-            actor: req.user._id,
-            data: { conversationId: conversation._id.toString(), type: 'chat', module: 'messages', isGroup: true },
-            preferenceKey: 'newMessages',
-            skipPush: true,
-          })
-        )
-      );
-
-      if (offlineOfRoomIds.length > 0) {
-        await sendPush(
-          offlineOfRoomIds,
-          {
-            title: groupTitle,
-            body: isAudioMessage ? `${senderName}: 🎤 Sent a voice message` : groupBody,
-            data: {
-              conversationId: conversation._id.toString(),
-              type: 'chat',
-              module: 'messages',
-              isGroup: true,
-              senderName,
-            },
-            channelId: 'messages',
-          },
-          'newMessages'
-        );
-      }
-    } else if (otherParticipantIds.length > 0) {
-      const otherParticipantId = otherParticipantIds[0];
-      const isPendingRequest = conversation.requestStatus === 'pending';
-      await createAppNotification({
-        userId: otherParticipantId,
-        type: 'new_message',
-        module: 'messages',
-        title: isPendingRequest ? `Message Request from ${senderName}` : `${senderName}: 💬 New Message`,
-        body: pushMessageBody,
-        refId: conversation._id,
-        actor: req.user._id,
-        data: { conversationId: conversation._id.toString(), type: 'chat', module: 'messages', isRequest: isPendingRequest },
-        preferenceKey: 'newMessages',
-        skipPush: true,
-      });
-
-      if (offlineOfRoomIds.includes(otherParticipantId)) {
-        await sendPush(
-          [otherParticipantId],
-          {
-            title: isPendingRequest ? `Message Request · ${senderName}` : (senderName || 'New Message'),
-            body: pushMessageBody,
-            data: {
-              conversationId: conversation._id.toString(),
-              type: 'chat',
-              module: 'messages',
-              senderName,
-              isRequest: isPendingRequest,
-            },
-            channelId: 'messages',
-          },
-          'newMessages'
-        );
-      }
-    }
 
     res.status(201).json({ message: populatedMessage });
   } catch (err) {
@@ -1438,20 +1560,512 @@ router.put('/:id/read', protect, async (req, res, next) => {
     }).select('_id');
 
     const unreadIds = unreadMessages.map((m) => m._id.toString());
+    const readAt = new Date();
 
     await Message.updateMany(
       { conversation: conversation._id, sender: { $ne: req.user._id } },
       { $addToSet: { deliveredTo: req.user._id, readBy: req.user._id } }
     );
 
-    emitToRoom(`conversation:${conversation._id}`, 'message:read', {
+    if (unreadMessages.length > 0) {
+      await Message.updateMany(
+        {
+          _id: { $in: unreadMessages.map((m) => m._id) },
+          'readReceipts.user': { $ne: req.user._id },
+        },
+        {
+          $push: { readReceipts: { user: req.user._id, readAt } },
+        }
+      );
+    }
+
+    const receiptPayload = {
       conversationId: conversation._id.toString(),
+      userId: req.user._id.toString(),
       readByUserId: req.user._id.toString(),
       messageIds: unreadIds,
-      readAt: new Date(),
-    });
+      readAt,
+    };
+    emitToRoom(`conversation:${conversation._id}`, 'message:read', receiptPayload);
+    emitToRoom(`conversation:${conversation._id}`, 'message:read_receipt', receiptPayload);
 
     res.status(200).json({ message: 'Conversation marked as read.' });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// PATCH /api/conversations/:id/messages/:messageId - edit own text message (15-min window)
+router.patch('/:id/messages/:messageId', protect, async (req, res, next) => {
+  try {
+    const { id: convId, messageId } = req.params;
+    if (!mongoose.isValidObjectId(convId) || !mongoose.isValidObjectId(messageId)) {
+      return res.status(400).json({ error: 'Invalid conversation or message ID.' });
+    }
+
+    const conversation = await Conversation.findById(convId);
+    if (!conversation) {
+      return res.status(404).json({ error: 'Conversation not found.' });
+    }
+
+    const meStr = req.user._id.toString();
+    if (!conversation.participants.map((p) => p.toString()).includes(meStr)) {
+      return res.status(403).json({ error: 'You are not authorized to access this conversation.' });
+    }
+
+    const message = await Message.findOne({ _id: messageId, conversation: conversation._id });
+    if (!message) {
+      return res.status(404).json({ error: 'Message not found.' });
+    }
+
+    if (message.sender.toString() !== meStr) {
+      return res.status(403).json({ error: 'You can only edit your own messages.' });
+    }
+    if (message.deletedForEveryone) {
+      return res.status(400).json({ error: 'Deleted messages cannot be edited.' });
+    }
+    if (message.type !== 'text' || message.attachment || message.audioUrl) {
+      return res.status(400).json({ error: 'Only text messages can be edited.' });
+    }
+    if (Date.now() - new Date(message.createdAt).getTime() > EDIT_WINDOW_MS) {
+      return res.status(403).json({ error: 'Messages can only be edited within 15 minutes of sending.' });
+    }
+
+    const newText = typeof req.body.text === 'string' ? req.body.text.trim() : '';
+    if (!newText) {
+      return res.status(400).json({ error: 'Edited message text cannot be empty.' });
+    }
+    if (newText.length > 1000) {
+      return res.status(400).json({ error: 'Message text cannot exceed 1000 characters.' });
+    }
+
+    message.text = newText;
+    message.edited = true;
+    message.editedAt = new Date();
+    await message.save();
+
+    await syncConversationLastMessagePreview(conversation, message);
+
+    const populated = await fetchPopulatedMessage(message._id);
+    const payload = { conversationId: conversation._id.toString(), message: populated };
+    emitToRoom(`conversation:${conversation._id}`, 'message:edited', payload);
+    for (const pid of conversation.participants) {
+      const pidStr = pid.toString();
+      if (!isUserInRoom(`conversation:${conversation._id}`, pidStr)) {
+        emitToUser(pidStr, 'message:edited', payload);
+      }
+    }
+
+    res.status(200).json({ message: populated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/conversations/:id/messages/:messageId/delete - delete for me or everyone
+router.post('/:id/messages/:messageId/delete', protect, async (req, res, next) => {
+  try {
+    const { id: convId, messageId } = req.params;
+    const { mode } = req.body || {};
+    if (!mongoose.isValidObjectId(convId) || !mongoose.isValidObjectId(messageId)) {
+      return res.status(400).json({ error: 'Invalid conversation or message ID.' });
+    }
+    if (mode !== 'me' && mode !== 'everyone') {
+      return res.status(400).json({ error: 'Invalid delete mode. Expected "me" or "everyone".' });
+    }
+
+    const conversation = await Conversation.findById(convId);
+    if (!conversation) {
+      return res.status(404).json({ error: 'Conversation not found.' });
+    }
+
+    const meStr = req.user._id.toString();
+    if (!conversation.participants.map((p) => p.toString()).includes(meStr)) {
+      return res.status(403).json({ error: 'You are not authorized to access this conversation.' });
+    }
+
+    const message = await Message.findOne({ _id: messageId, conversation: conversation._id });
+    if (!message) {
+      return res.status(404).json({ error: 'Message not found.' });
+    }
+
+    if (mode === 'me') {
+      await Message.updateOne(
+        { _id: message._id },
+        { $addToSet: { deletedFor: req.user._id } }
+      );
+      return res.status(200).json({ deletedMode: 'me', messageId: message._id.toString() });
+    }
+
+    if (message.sender.toString() !== meStr) {
+      return res.status(403).json({ error: 'You can only delete your own messages for everyone.' });
+    }
+
+    message.deletedForEveryone = true;
+    message.deletedAt = new Date();
+    message.type = 'text';
+    message.text = '';
+    message.attachment = null;
+    message.audioUrl = '';
+    message.audioDuration = 0;
+    message.waveform = [];
+    message.reactions = [];
+    await message.save();
+
+    await syncConversationLastMessagePreview(conversation, message);
+
+    const payload = {
+      conversationId: conversation._id.toString(),
+      messageId: message._id.toString(),
+      deletedAt: message.deletedAt,
+      deletedForEveryone: true,
+    };
+    emitToRoom(`conversation:${conversation._id}`, 'message:deleted_everyone', payload);
+    for (const pid of conversation.participants) {
+      const pidStr = pid.toString();
+      if (!isUserInRoom(`conversation:${conversation._id}`, pidStr)) {
+        emitToUser(pidStr, 'message:deleted_everyone', payload);
+      }
+    }
+
+    res.status(200).json({ deletedMode: 'everyone', ...payload });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/conversations/:id/messages/:messageId/forward - forward to chats, groups, or friends
+router.post('/:id/messages/:messageId/forward', protect, async (req, res, next) => {
+  try {
+    const { id: convId, messageId } = req.params;
+    if (!mongoose.isValidObjectId(convId) || !mongoose.isValidObjectId(messageId)) {
+      return res.status(400).json({ error: 'Invalid conversation or message ID.' });
+    }
+
+    const conversation = await Conversation.findById(convId);
+    if (!conversation) {
+      return res.status(404).json({ error: 'Conversation not found.' });
+    }
+
+    const meStr = req.user._id.toString();
+    if (!conversation.participants.map((p) => p.toString()).includes(meStr)) {
+      return res.status(403).json({ error: 'You are not authorized to access this conversation.' });
+    }
+
+    const sourceMessage = await Message.findOne({
+      _id: messageId,
+      conversation: conversation._id,
+      deletedFor: { $ne: req.user._id },
+    }).lean();
+
+    if (!sourceMessage) {
+      return res.status(404).json({ error: 'Source message not found.' });
+    }
+    if (sourceMessage.deletedForEveryone || sourceMessage.type === 'system') {
+      return res.status(400).json({ error: 'This message cannot be forwarded.' });
+    }
+
+    const rawConvIds = Array.isArray(req.body?.targetConversationIds) ? req.body.targetConversationIds : [];
+    const rawFriendIds = Array.isArray(req.body?.targetFriendIds) ? req.body.targetFriendIds : [];
+
+    const validConvIds = [...new Set(rawConvIds.map(String).filter((id) => mongoose.isValidObjectId(id)))];
+    const validFriendIds = [...new Set(rawFriendIds.map(String).filter((id) => mongoose.isValidObjectId(id) && id !== meStr))];
+
+    if (validConvIds.length === 0 && validFriendIds.length === 0) {
+      return res.status(400).json({ error: 'Select at least one chat, group, or friend to forward to.' });
+    }
+
+    if (validConvIds.length + validFriendIds.length > 20) {
+      return res.status(400).json({ error: 'You can forward to at most 20 recipients at once.' });
+    }
+
+    const targetConversations = [];
+    const targetConvIdSet = new Set();
+
+    if (validConvIds.length > 0) {
+      const convDocs = await Conversation.find({
+        _id: { $in: validConvIds },
+        participants: req.user._id,
+      });
+      for (const c of convDocs) {
+        if (c.requestStatus === 'declined') continue;
+        if (c.isGroup && c.groupSettings?.onlyAdminsCanMessage && !isGroupAdmin(c, req.user._id)) {
+          continue;
+        }
+        targetConvIdSet.add(c._id.toString());
+        targetConversations.push(c);
+      }
+    }
+
+    if (validFriendIds.length > 0) {
+      const meDoc = await User.findById(req.user._id).select('friends blockedUsers').lean();
+      const myFriendSet = new Set((meDoc?.friends || []).map((f) => f.toString()));
+      const myBlockedSet = new Set((meDoc?.blockedUsers || []).map((b) => b.toString()));
+
+      for (const friendId of validFriendIds) {
+        if (myBlockedSet.has(friendId)) continue;
+        const peerDoc = await User.findById(friendId).select('friends blockedUsers status').lean();
+        if (!peerDoc || peerDoc.status === 'banned' || peerDoc.status === 'suspended') continue;
+        if ((peerDoc.blockedUsers || []).some((b) => b.toString() === meStr)) continue;
+
+        const existingThreads = await Conversation.find({
+          isGroup: { $ne: true },
+          participants: { $all: [req.user._id, friendId], $size: 2 },
+        }).sort({ updatedAt: -1 });
+
+        let targetConv =
+          existingThreads.find((t) => t.requestStatus === 'active') || existingThreads[0] || null;
+
+        const areFriends =
+          myFriendSet.has(friendId) || (peerDoc.friends || []).some((f) => f.toString() === meStr);
+
+        if (targetConv) {
+          if (targetConv.requestStatus === 'declined') continue;
+          if (areFriends && targetConv.requestStatus !== 'active') {
+            targetConv.requestStatus = 'active';
+            targetConv.requestedBy = null;
+            await targetConv.save();
+          }
+        } else {
+          targetConv = new Conversation({
+            isGroup: false,
+            participants: [req.user._id, friendId],
+            contextType: 'general',
+            requestStatus: areFriends ? 'active' : 'pending',
+            requestedBy: areFriends ? null : req.user._id,
+            unreadCounts: {
+              [meStr]: 0,
+              [friendId]: 0,
+            },
+          });
+          await targetConv.save();
+        }
+
+        if (!targetConvIdSet.has(targetConv._id.toString())) {
+          targetConvIdSet.add(targetConv._id.toString());
+          targetConversations.push(targetConv);
+        }
+      }
+    }
+
+    if (targetConversations.length === 0) {
+      return res.status(400).json({ error: 'No eligible destination conversations found.' });
+    }
+
+    const isAudioMessage = sourceMessage.type === 'audio' || Boolean(sourceMessage.audioUrl);
+    const copiedAttachment = isAudioMessage ? null : (sourceMessage.attachment || null);
+    const copiedText = isAudioMessage ? '' : (typeof sourceMessage.text === 'string' ? sourceMessage.text.trim() : '');
+    const copiedType = isAudioMessage ? 'audio' : (!copiedText && copiedAttachment ? 'image' : 'text');
+    const snippetText = isAudioMessage
+      ? '🎤 Voice message'
+      : (copiedText || (copiedAttachment ? 'Sent a photo' : ''));
+
+    const forwardedMessages = [];
+
+    for (const targetConv of targetConversations) {
+      const otherIds = targetConv.participants
+        .map((p) => p.toString())
+        .filter((pid) => pid !== meStr);
+      const onlineIds = otherIds.filter((pid) => isUserOnline(pid));
+      const now = new Date();
+
+      const forwardedMsg = new Message({
+        conversation: targetConv._id,
+        sender: req.user._id,
+        type: copiedType,
+        text: copiedText,
+        attachment: copiedAttachment,
+        audioUrl: isAudioMessage ? sourceMessage.audioUrl : '',
+        audioDuration: isAudioMessage ? (sourceMessage.audioDuration || 0) : 0,
+        waveform: isAudioMessage ? (sourceMessage.waveform || []) : [],
+        forwarded: true,
+        deliveredTo: onlineIds,
+        deliveryReceipts: onlineIds.map((pid) => ({ user: pid, deliveredAt: now })),
+        readBy: [req.user._id],
+      });
+      await forwardedMsg.save();
+
+      targetConv.lastMessage = {
+        text: snippetText,
+        sender: req.user._id,
+        createdAt: forwardedMsg.createdAt,
+      };
+      for (const pid of otherIds) {
+        const curUnread = targetConv.unreadCounts.get(pid) || 0;
+        targetConv.unreadCounts.set(pid, curUnread + 1);
+      }
+      await targetConv.save();
+
+      const populated = await fetchPopulatedMessage(forwardedMsg._id);
+      forwardedMessages.push(populated);
+
+      await notifyAndBroadcastMessage(
+        targetConv,
+        populated,
+        snippetText,
+        isAudioMessage,
+        req.user,
+        otherIds,
+        onlineIds
+      );
+    }
+
+    res.status(201).json({
+      forwardedCount: forwardedMessages.length,
+      messages: forwardedMessages,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/conversations/:id/messages/:messageId/react - toggle or change emoji reaction
+router.post('/:id/messages/:messageId/react', protect, async (req, res, next) => {
+  try {
+    const { id: convId, messageId } = req.params;
+    const rawEmoji = typeof req.body?.emoji === 'string' ? req.body.emoji.trim() : '';
+    if (!mongoose.isValidObjectId(convId) || !mongoose.isValidObjectId(messageId)) {
+      return res.status(400).json({ error: 'Invalid conversation or message ID.' });
+    }
+    if (!rawEmoji || rawEmoji.length > 16) {
+      return res.status(400).json({ error: 'Valid reaction emoji is required.' });
+    }
+
+    const conversation = await Conversation.findById(convId);
+    if (!conversation) {
+      return res.status(404).json({ error: 'Conversation not found.' });
+    }
+
+    const meStr = req.user._id.toString();
+    if (!conversation.participants.map((p) => p.toString()).includes(meStr)) {
+      return res.status(403).json({ error: 'You are not authorized to access this conversation.' });
+    }
+
+    const message = await Message.findOne({ _id: messageId, conversation: conversation._id });
+    if (!message) {
+      return res.status(404).json({ error: 'Message not found.' });
+    }
+    if (message.deletedForEveryone || message.type === 'system') {
+      return res.status(400).json({ error: 'Cannot react to this message.' });
+    }
+
+    const existingIdx = (message.reactions || []).findIndex(
+      (r) => (r.user?._id || r.user).toString() === meStr
+    );
+    if (existingIdx !== -1) {
+      if (message.reactions[existingIdx].emoji === rawEmoji) {
+        message.reactions.splice(existingIdx, 1);
+      } else {
+        message.reactions[existingIdx].emoji = rawEmoji;
+      }
+    } else {
+      message.reactions.push({ user: req.user._id, emoji: rawEmoji });
+    }
+
+    await message.save();
+
+    const populated = await fetchPopulatedMessage(message._id);
+    const payload = {
+      conversationId: conversation._id.toString(),
+      messageId: message._id.toString(),
+      reactions: populated?.reactions || [],
+    };
+    emitToRoom(`conversation:${conversation._id}`, 'message:reacted', payload);
+
+    res.status(200).json(payload);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/conversations/:id/messages/:messageId/info - group message read/delivery info
+router.get('/:id/messages/:messageId/info', protect, async (req, res, next) => {
+  try {
+    const { id: convId, messageId } = req.params;
+    if (!mongoose.isValidObjectId(convId) || !mongoose.isValidObjectId(messageId)) {
+      return res.status(400).json({ error: 'Invalid conversation or message ID.' });
+    }
+
+    const conversation = await Conversation.findById(convId)
+      .populate('participants', PART_FIELDS)
+      .lean();
+    if (!conversation) {
+      return res.status(404).json({ error: 'Conversation not found.' });
+    }
+
+    const meStr = req.user._id.toString();
+    const participants = (conversation.participants || []).map((p) => ({
+      ...p,
+      rollNumber: extractRollNumber(p),
+    }));
+    if (!participants.some((p) => p._id.toString() === meStr)) {
+      return res.status(403).json({ error: 'You are not authorized to access this conversation.' });
+    }
+
+    const message = await Message.findOne({ _id: messageId, conversation: conversation._id })
+      .populate('readReceipts.user', PART_FIELDS)
+      .populate('deliveryReceipts.user', PART_FIELDS)
+      .lean();
+    if (!message) {
+      return res.status(404).json({ error: 'Message not found.' });
+    }
+    if (message.sender.toString() !== meStr) {
+      return res.status(403).json({ error: 'Only the sender can view message delivery info.' });
+    }
+
+    const readReceiptMap = new Map();
+    for (const rr of message.readReceipts || []) {
+      const uid = (rr.user?._id || rr.user)?.toString();
+      if (uid && uid !== meStr) {
+        readReceiptMap.set(uid, rr.readAt || null);
+      }
+    }
+    const readBySet = new Set((message.readBy || []).map((id) => id.toString()));
+
+    const deliveryReceiptMap = new Map();
+    for (const dr of message.deliveryReceipts || []) {
+      const uid = (dr.user?._id || dr.user)?.toString();
+      if (uid && uid !== meStr) {
+        deliveryReceiptMap.set(uid, dr.deliveredAt || null);
+      }
+    }
+    const deliveredToSet = new Set((message.deliveredTo || []).map((id) => id.toString()));
+
+    const readBy = [];
+    const deliveredTo = [];
+
+    for (const member of participants) {
+      const mid = member._id.toString();
+      if (mid === meStr) continue;
+
+      if (readBySet.has(mid) || readReceiptMap.has(mid)) {
+        readBy.push({
+          _id: member._id,
+          name: member.name,
+          rollNumber: member.rollNumber,
+          avatarUrl: member.avatarUrl || '',
+          readAt: readReceiptMap.get(mid) || message.updatedAt || message.createdAt,
+        });
+      } else {
+        const isDelivered = deliveredToSet.has(mid) || deliveryReceiptMap.has(mid);
+        deliveredTo.push({
+          _id: member._id,
+          name: member.name,
+          rollNumber: member.rollNumber,
+          avatarUrl: member.avatarUrl || '',
+          deliveredAt: deliveryReceiptMap.get(mid) || null,
+          isDelivered,
+        });
+      }
+    }
+
+    readBy.sort((a, b) => new Date(b.readAt || 0) - new Date(a.readAt || 0));
+
+    res.status(200).json({
+      messageId: message._id.toString(),
+      readBy,
+      deliveredTo,
+    });
   } catch (err) {
     next(err);
   }

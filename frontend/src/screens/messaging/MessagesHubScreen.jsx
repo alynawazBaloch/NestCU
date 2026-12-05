@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import {
   View,
   Text,
@@ -161,6 +161,9 @@ export default function MessagesHubScreen({ route, navigation }) {
     const handleGroupInviteChange = () => fetchGroupInvites();
 
     on('message:new', handleNewMessage);
+    on('conversation:updated', handleGroupOrConvChange);
+    on('message:edited', handleGroupOrConvChange);
+    on('message:deleted_everyone', handleGroupOrConvChange);
     on('conversation:new', handleGroupOrConvChange);
     on('conversation:request_accepted', handleGroupOrConvChange);
     on('conversation:request_declined', handleGroupOrConvChange);
@@ -176,6 +179,9 @@ export default function MessagesHubScreen({ route, navigation }) {
 
     return () => {
       off('message:new', handleNewMessage);
+      off('conversation:updated', handleGroupOrConvChange);
+      off('message:edited', handleGroupOrConvChange);
+      off('message:deleted_everyone', handleGroupOrConvChange);
       off('conversation:new', handleGroupOrConvChange);
       off('conversation:request_accepted', handleGroupOrConvChange);
       off('conversation:request_declined', handleGroupOrConvChange);

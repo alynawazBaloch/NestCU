@@ -372,24 +372,39 @@ const initSocket = (server) => {
         }).select('_id');
 
         const unreadIds = unreadMsgs.map(m => m._id.toString());
+        const readAt = new Date();
 
         await Message.updateMany(
           { conversation: conversation._id, sender: { $ne: socket.user._id } },
           { $addToSet: { deliveredTo: socket.user._id, readBy: socket.user._id } }
         );
 
+        if (unreadMsgs.length > 0) {
+          await Message.updateMany(
+            {
+              _id: { $in: unreadMsgs.map(m => m._id) },
+              'readReceipts.user': { $ne: socket.user._id }
+            },
+            {
+              $push: { readReceipts: { user: socket.user._id, readAt } }
+            }
+          );
+        }
+
         if (conversation.unreadCounts) {
           conversation.unreadCounts.set(socket.user._id.toString(), 0);
           await conversation.save();
         }
 
-        const readAt = new Date();
-        emitToRoom(`conversation:${conversationId}`, 'message:read', {
+        const receiptPayload = {
           conversationId: conversationId.toString(),
+          userId: socket.user._id.toString(),
           readByUserId: socket.user._id.toString(),
           messageIds: unreadIds,
           readAt
-        });
+        };
+        emitToRoom(`conversation:${conversationId}`, 'message:read', receiptPayload);
+        emitToRoom(`conversation:${conversationId}`, 'message:read_receipt', receiptPayload);
 
         if (typeof ack === 'function') ack({ success: true, messageIds: unreadIds, readAt });
       } catch (err) {

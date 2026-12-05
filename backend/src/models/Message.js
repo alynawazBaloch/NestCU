@@ -47,11 +47,73 @@ const messageSchema = new mongoose.Schema({
     ],
     default: []
   },
+  deliveryReceipts: {
+    type: [
+      {
+        user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+        deliveredAt: { type: Date, default: Date.now }
+      }
+    ],
+    default: []
+  },
   readBy: {
     type: [
       {
         type: mongoose.Schema.Types.ObjectId,
         ref: 'User'
+      }
+    ],
+    default: []
+  },
+  readReceipts: {
+    type: [
+      {
+        user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+        readAt: { type: Date, default: Date.now }
+      }
+    ],
+    default: []
+  },
+  deletedFor: {
+    type: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'User'
+      }
+    ],
+    default: [],
+    index: true
+  },
+  deletedForEveryone: {
+    type: Boolean,
+    default: false
+  },
+  deletedAt: {
+    type: Date,
+    default: null
+  },
+  edited: {
+    type: Boolean,
+    default: false
+  },
+  editedAt: {
+    type: Date,
+    default: null
+  },
+  forwarded: {
+    type: Boolean,
+    default: false
+  },
+  replyTo: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Message',
+    default: null
+  },
+  reactions: {
+    type: [
+      {
+        user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+        emoji: { type: String, required: true, trim: true, maxlength: 16 }
       }
     ],
     default: []

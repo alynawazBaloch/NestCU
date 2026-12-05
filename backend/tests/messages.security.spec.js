@@ -244,4 +244,146 @@ test.describe('NestCU Messaging Subsystem Security & Boundary Tests', () => {
     });
     expect(badRes.status()).toBe(400);
   });
+
+  test('10. Message interactions: replyTo, 15m edit, react, forward, group info, delete for me / everyone & authorization boundaries', async ({ request }) => {
+    const groupConv = new Conversation({
+      participants: [userA._id, userB._id, userC._id],
+      isGroup: true,
+      groupName: 'CS Study Group',
+      createdBy: userA._id,
+      admins: [userA._id],
+    });
+    await groupConv.save();
+
+    const targetConv = new Conversation({
+      participants: [userA._id, userB._id],
+    });
+    await targetConv.save();
+
+    // 1. User A sends original text message
+    const firstRes = await request.post(`/api/conversations/${groupConv._id}/messages`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+      data: { text: 'Original announcement text' },
+    });
+    expect(firstRes.status()).toBe(201);
+    const firstMsg = (await firstRes.json()).message;
+
+    // 2. User B replies with replyTo
+    const replyRes = await request.post(`/api/conversations/${groupConv._id}/messages`, {
+      headers: { Authorization: `Bearer ${tokenB}` },
+      data: { text: 'Got it, thanks!', replyTo: firstMsg._id },
+    });
+    expect(replyRes.status()).toBe(201);
+    const replyMsg = (await replyRes.json()).message;
+    expect(replyMsg.replyTo?._id).toBe(firstMsg._id);
+    expect(replyMsg.replyTo?.text).toBe('Original announcement text');
+
+    // 3. Edit: non-sender (User B) cannot edit A's message (403); sender A can edit within 15m
+    const badEditRes = await request.patch(`/api/conversations/${groupConv._id}/messages/${firstMsg._id}`, {
+      headers: { Authorization: `Bearer ${tokenB}` },
+      data: { text: 'Hacked text' },
+    });
+    expect(badEditRes.status()).toBe(403);
+
+    const goodEditRes = await request.patch(`/api/conversations/${groupConv._id}/messages/${firstMsg._id}`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+      data: { text: 'Updated announcement text' },
+    });
+    expect(goodEditRes.status()).toBe(200);
+    const editedBody = await goodEditRes.json();
+    expect(editedBody.message.text).toBe('Updated announcement text');
+    expect(editedBody.message.edited).toBe(true);
+
+    // 4. React: User B adds ❤️ then toggles it off
+    const reactAddRes = await request.post(`/api/conversations/${groupConv._id}/messages/${firstMsg._id}/react`, {
+      headers: { Authorization: `Bearer ${tokenB}` },
+      data: { emoji: '❤️' },
+    });
+    expect(reactAddRes.status()).toBe(200);
+    expect((await reactAddRes.json()).reactions.length).toBe(1);
+
+    const reactOffRes = await request.post(`/api/conversations/${groupConv._id}/messages/${firstMsg._id}/react`, {
+      headers: { Authorization: `Bearer ${tokenB}` },
+      data: { emoji: '❤️' },
+    });
+    expect(reactOffRes.status()).toBe(200);
+    expect((await reactOffRes.json()).reactions.length).toBe(0);
+
+    // 5. Forward User A's edited message to targetConv
+    const forwardRes = await request.post(`/api/conversations/${groupConv._id}/messages/${firstMsg._id}/forward`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+      data: { targetConversationIds: [targetConv._id.toString()] },
+    });
+    expect(forwardRes.status()).toBe(201);
+    const fwdBody = await forwardRes.json();
+    expect(fwdBody.forwardedCount).toBe(1);
+    expect(fwdBody.messages[0].forwarded).toBe(true);
+    expect(fwdBody.messages[0].text).toBe('Updated announcement text');
+
+    // 6. Group Info: User B marks group read, User C has not -> B in readBy, C in deliveredTo
+    await request.put(`/api/conversations/${groupConv._id}/read`, {
+      headers: { Authorization: `Bearer ${tokenB}` },
+    });
+    const infoForbiddenRes = await request.get(`/api/conversations/${groupConv._id}/messages/${firstMsg._id}/info`, {
+      headers: { Authorization: `Bearer ${tokenB}` },
+    });
+    expect(infoForbiddenRes.status()).toBe(403);
+
+    const infoRes = await request.get(`/api/conversations/${groupConv._id}/messages/${firstMsg._id}/info`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    });
+    expect(infoRes.status()).toBe(200);
+    const infoBody = await infoRes.json();
+    expect(infoBody.readBy.some((u) => u._id === userB._id.toString() && u.readAt)).toBe(true);
+    expect(infoBody.deliveredTo.some((u) => u._id === userC._id.toString())).toBe(true);
+
+    // 7. Delete for Me (only hides for User C) & Delete for Everyone (rejects B=403, succeeds for A)
+    const delMeRes = await request.post(`/api/conversations/${groupConv._id}/messages/${replyMsg._id}/delete`, {
+      headers: { Authorization: `Bearer ${tokenC}` },
+      data: { mode: 'me' },
+    });
+    expect(delMeRes.status()).toBe(200);
+
+    const cMsgs = (await (await request.get(`/api/conversations/${groupConv._id}/messages`, {
+      headers: { Authorization: `Bearer ${tokenC}` },
+    })).json()).messages;
+    expect(cMsgs.some((m) => m._id === replyMsg._id)).toBe(false);
+
+    const aMsgs = (await (await request.get(`/api/conversations/${groupConv._id}/messages`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    })).json()).messages;
+    expect(aMsgs.some((m) => m._id === replyMsg._id)).toBe(true);
+
+    const badDelEveryone = await request.post(`/api/conversations/${groupConv._id}/messages/${firstMsg._id}/delete`, {
+      headers: { Authorization: `Bearer ${tokenB}` },
+      data: { mode: 'everyone' },
+    });
+    expect(badDelEveryone.status()).toBe(403);
+
+    const goodDelEveryone = await request.post(`/api/conversations/${groupConv._id}/messages/${firstMsg._id}/delete`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+      data: { mode: 'everyone' },
+    });
+    expect(goodDelEveryone.status()).toBe(200);
+    expect((await goodDelEveryone.json()).deletedForEveryone).toBe(true);
+
+    const updatedConv = await Conversation.findById(groupConv._id);
+    // Note: replyMsg is newer than firstMsg so lastMessage remains replyMsg's text,
+    // while deleted firstMsg clears its text in DB
+    const deletedDoc = await Message.findById(firstMsg._id).lean();
+    expect(deletedDoc.deletedForEveryone).toBe(true);
+    expect(deletedDoc.text).toBe('');
+    expect(updatedConv).toBeTruthy();
+
+    // 8. Expired 15-minute edit window rejected (403)
+    await Message.collection.updateOne(
+      { _id: new mongoose.Types.ObjectId(replyMsg._id) },
+      { $set: { createdAt: new Date(Date.now() - 20 * 60 * 1000) } }
+    );
+    const expiredEdit = await request.patch(`/api/conversations/${groupConv._id}/messages/${replyMsg._id}`, {
+      headers: { Authorization: `Bearer ${tokenB}` },
+      data: { text: 'Too late edit' },
+    });
+    expect(expiredEdit.status()).toBe(403);
+  });
 });

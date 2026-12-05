@@ -14,7 +14,8 @@ import {
   Image,
   Modal,
   ScrollView,
-  Linking
+  Linking,
+  Clipboard,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -46,6 +47,11 @@ import { useAuthStore } from '../../store/authStore';
 import { useSocket } from '../../context/SocketContext';
 import GlassCard from '../../components/glass/GlassCard';
 import VoiceMessageBubble, { stopAllVoicePlayback } from '../../components/messaging/VoiceMessageBubble';
+import MessageActionSheet from '../../components/messaging/MessageActionSheet';
+import ForwardModal from '../../components/messaging/ForwardModal';
+import MessageInfoModal from '../../components/messaging/MessageInfoModal';
+import SwipeToReplyRow from '../../components/messaging/SwipeToReplyRow';
+import { triggerHaptic } from '../../utils/haptics';
 
 const CAMPUS_MEETUP_POINTS = ['Library', 'Main Cafeteria', 'Admin Block Lobby', 'Student Center'];
 const VOICE_RECORDING_OPTIONS = {
@@ -114,6 +120,20 @@ export default function ChatScreen({ route, navigation }) {
   const typingTimeoutRef = useRef(null);
 
   const flatListRef = useRef(null);
+  const inputRef = useRef(null);
+  const toastTimerRef = useRef(null);
+  const highlightTimerRef = useRef(null);
+  const initialScrolledRef = useRef(false);
+
+  const [actionMessage, setActionMessage] = useState(null);
+  const [replyToMessage, setReplyToMessage] = useState(null);
+  const [editingMessage, setEditingMessage] = useState(null);
+  const [forwardMessage, setForwardMessage] = useState(null);
+  const [infoMessage, setInfoMessage] = useState(null);
+  const [infoRefreshTick, setInfoRefreshTick] = useState(0);
+  const [toastMessage, setToastMessage] = useState('');
+  const [highlightedMsgId, setHighlightedMsgId] = useState(null);
+
   const myId = toIdStr(currentUser?._id || currentUser?.id);
   const otherId = toIdStr(recipientId);
   const isGroup = Boolean(conversation?.isGroup);
@@ -161,6 +181,8 @@ export default function ChatScreen({ route, navigation }) {
         // Ignore cleanup errors
       }
       stopAllVoicePlayback();
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
     };
   }, []);
 
@@ -197,6 +219,10 @@ export default function ChatScreen({ route, navigation }) {
       setMessages(msgRes.data.messages || []);
       if (convRes?.data?.conversation) {
         setConversation(convRes.data.conversation);
+      }
+      if (!initialScrolledRef.current) {
+        initialScrolledRef.current = true;
+        setTimeout(() => flatListRef.current?.scrollToEnd({ animated: false }), 120);
       }
 
       // Mark as read on mount via REST and Socket
@@ -282,11 +308,12 @@ export default function ChatScreen({ route, navigation }) {
           return { ...msg, deliveredTo: [...(msg.deliveredTo || []), deliveredUserId] };
         })
       );
+      setInfoRefreshTick((t) => t + 1);
     };
 
     const handleMessageRead = (data) => {
       if (toIdStr(data?.conversationId) !== toIdStr(conversationId)) return;
-      const readerId = toIdStr(data?.readByUserId);
+      const readerId = toIdStr(data?.readByUserId || data?.userId);
       if (!readerId) return;
 
       setMessages(prev =>
@@ -307,6 +334,54 @@ export default function ChatScreen({ route, navigation }) {
               : [...(msg.readBy || []), readerId],
           };
         })
+      );
+      setInfoRefreshTick((t) => t + 1);
+    };
+
+    const handleMessageEdited = (payload) => {
+      if (toIdStr(payload?.conversationId) !== toIdStr(conversationId)) return;
+      const updatedMsg = payload?.message;
+      const updatedId = toIdStr(updatedMsg?._id);
+      if (!updatedId) return;
+      setMessages((prev) =>
+        prev.map((m) => (toIdStr(m._id) === updatedId ? { ...m, ...updatedMsg } : m))
+      );
+    };
+
+    const handleMessageDeletedEveryone = (payload) => {
+      if (toIdStr(payload?.conversationId) !== toIdStr(conversationId)) return;
+      const targetId = toIdStr(payload?.messageId);
+      if (!targetId) return;
+      setMessages((prev) =>
+        prev.map((m) =>
+          toIdStr(m._id) === targetId
+            ? {
+                ...m,
+                deletedForEveryone: true,
+                deletedAt: payload?.deletedAt || new Date().toISOString(),
+                type: 'text',
+                text: '',
+                attachment: null,
+                imageUrl: '',
+                audioUrl: '',
+                audioDuration: 0,
+                waveform: [],
+                reactions: [],
+              }
+            : m
+        )
+      );
+      setEditingMessage((cur) => (toIdStr(cur?._id) === targetId ? null : cur));
+    };
+
+    const handleMessageReacted = (payload) => {
+      if (toIdStr(payload?.conversationId) !== toIdStr(conversationId)) return;
+      const targetId = toIdStr(payload?.messageId);
+      if (!targetId) return;
+      setMessages((prev) =>
+        prev.map((m) =>
+          toIdStr(m._id) === targetId ? { ...m, reactions: payload?.reactions || [] } : m
+        )
       );
     };
 
@@ -360,6 +435,10 @@ export default function ChatScreen({ route, navigation }) {
     on('message:new', handleNewMessage);
     on('message:delivered', handleMessageDelivered);
     on('message:read', handleMessageRead);
+    on('message:read_receipt', handleMessageRead);
+    on('message:edited', handleMessageEdited);
+    on('message:deleted_everyone', handleMessageDeletedEveryone);
+    on('message:reacted', handleMessageReacted);
     on('typing:start', handleTypingStart);
     on('typing:stop', handleTypingStop);
     on('group:updated', handleGroupUpdated);
@@ -375,6 +454,10 @@ export default function ChatScreen({ route, navigation }) {
       off('message:new', handleNewMessage);
       off('message:delivered', handleMessageDelivered);
       off('message:read', handleMessageRead);
+      off('message:read_receipt', handleMessageRead);
+      off('message:edited', handleMessageEdited);
+      off('message:deleted_everyone', handleMessageDeletedEveryone);
+      off('message:reacted', handleMessageReacted);
       off('typing:start', handleTypingStart);
       off('typing:stop', handleTypingStop);
       off('group:updated', handleGroupUpdated);
@@ -405,8 +488,207 @@ export default function ChatScreen({ route, navigation }) {
     }, 2000);
   };
 
+  const showToast = (msg) => {
+    setToastMessage(msg);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => {
+      setToastMessage('');
+    }, 2200);
+  };
+
+  const openMessageActions = (msg) => {
+    if (!msg || msg.type === 'system' || msg.isSending || String(msg._id || '').startsWith('temp-')) {
+      return;
+    }
+    triggerHaptic('medium');
+    setActionMessage(msg);
+  };
+
+  const handleReplyToMessage = (msg) => {
+    if (!msg || msg.deletedForEveryone || msg.type === 'system') return;
+    setEditingMessage(null);
+    setReplyToMessage(msg);
+    setTimeout(() => inputRef.current?.focus?.(), 60);
+  };
+
+  const handleCopyMessage = (msg) => {
+    const txt = typeof msg?.text === 'string' ? msg.text.trim() : '';
+    if (!txt) return;
+    Clipboard.setString(txt);
+    triggerHaptic('success');
+    showToast('Copied to clipboard');
+  };
+
+  const handleStartEdit = (msg) => {
+    if (!msg || msg.deletedForEveryone || msg.type !== 'text') return;
+    setReplyToMessage(null);
+    setAttachedImage(null);
+    setEditingMessage(msg);
+    setInputText(msg.text || '');
+    setTimeout(() => inputRef.current?.focus?.(), 80);
+  };
+
+  const handleCancelEdit = () => {
+    setEditingMessage(null);
+    setInputText('');
+  };
+
+  const handleToggleReaction = async (msg, emoji) => {
+    const targetId = toIdStr(msg?._id);
+    if (!targetId || msg?.deletedForEveryone) return;
+
+    const prevReactions = Array.isArray(msg.reactions) ? msg.reactions : [];
+    const existingIdx = prevReactions.findIndex((r) => toIdStr(r.user) === myId);
+    const nextReactions = [...prevReactions];
+    if (existingIdx !== -1) {
+      if (nextReactions[existingIdx].emoji === emoji) {
+        nextReactions.splice(existingIdx, 1);
+      } else {
+        nextReactions[existingIdx] = { ...nextReactions[existingIdx], emoji };
+      }
+    } else {
+      nextReactions.push({
+        user: { _id: myId, name: currentUser?.name || 'You', avatarUrl: currentUser?.avatarUrl || '' },
+        emoji,
+      });
+    }
+
+    setMessages((prev) =>
+      prev.map((m) => (toIdStr(m._id) === targetId ? { ...m, reactions: nextReactions } : m))
+    );
+
+    try {
+      const res = await api.post(`/conversations/${conversationId}/messages/${targetId}/react`, { emoji });
+      if (Array.isArray(res.data?.reactions)) {
+        setMessages((prev) =>
+          prev.map((m) => (toIdStr(m._id) === targetId ? { ...m, reactions: res.data.reactions } : m))
+        );
+      }
+    } catch {
+      setMessages((prev) =>
+        prev.map((m) => (toIdStr(m._id) === targetId ? { ...m, reactions: prevReactions } : m))
+      );
+    }
+  };
+
+  const handleDeleteForMe = async (msg) => {
+    const targetId = toIdStr(msg?._id);
+    if (!targetId) return;
+    setMessages((prev) => prev.filter((m) => toIdStr(m._id) !== targetId));
+    try {
+      await api.post(`/conversations/${conversationId}/messages/${targetId}/delete`, { mode: 'me' });
+      invalidateCache('conversations:list');
+    } catch (err) {
+      Alert.alert('Error', err.response?.data?.error || 'Could not delete message.');
+      fetchMessages();
+    }
+  };
+
+  const handleDeleteForEveryone = async (msg) => {
+    const targetId = toIdStr(msg?._id);
+    if (!targetId) return;
+    setMessages((prev) =>
+      prev.map((m) =>
+        toIdStr(m._id) === targetId
+          ? {
+              ...m,
+              deletedForEveryone: true,
+              deletedAt: new Date().toISOString(),
+              type: 'text',
+              text: '',
+              attachment: null,
+              imageUrl: '',
+              audioUrl: '',
+              audioDuration: 0,
+              waveform: [],
+              reactions: [],
+            }
+          : m
+      )
+    );
+    try {
+      await api.post(`/conversations/${conversationId}/messages/${targetId}/delete`, { mode: 'everyone' });
+      triggerHaptic('success');
+      invalidateCache('conversations:list');
+    } catch (err) {
+      Alert.alert('Error', err.response?.data?.error || 'Could not delete message for everyone.');
+      fetchMessages();
+    }
+  };
+
+  const scrollToOriginalMessage = (targetId) => {
+    const targetStr = toIdStr(targetId);
+    if (!targetStr) return;
+    const idx = messages.findIndex((m) => toIdStr(m._id) === targetStr);
+    if (idx === -1) return;
+    try {
+      flatListRef.current?.scrollToIndex({ index: idx, animated: true, viewPosition: 0.4 });
+      setHighlightedMsgId(targetStr);
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = setTimeout(() => {
+        setHighlightedMsgId(null);
+      }, 1500);
+    } catch {
+      // Ignore if list is still measuring
+    }
+  };
+
   const handleSend = async () => {
-    if (!inputText.trim() && !attachedImage) return;
+    const messageText = inputText.trim();
+    if (editingMessage) {
+      if (!messageText) return;
+      const targetMsg = editingMessage;
+      const targetId = toIdStr(targetMsg._id);
+      if (messageText === (targetMsg.text || '').trim()) {
+        handleCancelEdit();
+        return;
+      }
+
+      if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+      emit('typing:stop', { conversationId });
+
+      setEditingMessage(null);
+      setInputText('');
+      setSending(true);
+
+      const previousText = targetMsg.text;
+      const previousEdited = Boolean(targetMsg.edited);
+      const previousEditedAt = targetMsg.editedAt;
+
+      setMessages((prev) =>
+        prev.map((m) =>
+          toIdStr(m._id) === targetId
+            ? { ...m, text: messageText, edited: true, editedAt: new Date().toISOString() }
+            : m
+        )
+      );
+
+      try {
+        const res = await api.patch(`/conversations/${conversationId}/messages/${targetId}`, {
+          text: messageText,
+        });
+        if (res.data?.message) {
+          setMessages((prev) =>
+            prev.map((m) => (toIdStr(m._id) === targetId ? { ...m, ...res.data.message } : m))
+          );
+        }
+        invalidateCache('conversations:list');
+      } catch (err) {
+        setMessages((prev) =>
+          prev.map((m) =>
+            toIdStr(m._id) === targetId
+              ? { ...m, text: previousText, edited: previousEdited, editedAt: previousEditedAt }
+              : m
+          )
+        );
+        Alert.alert('Edit Failed', err.response?.data?.error || 'Could not edit message.');
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
+
+    if (!messageText && !attachedImage) return;
     setSending(true);
 
     // Stop typing immediately
@@ -416,7 +698,7 @@ export default function ChatScreen({ route, navigation }) {
     emit('typing:stop', { conversationId });
 
     const selectedAsset = attachedImage;
-    const messageText = inputText.trim();
+    const replyTarget = replyToMessage;
     const previewUri = typeof selectedAsset === 'string' ? selectedAsset : selectedAsset?.uri || null;
 
     // Optimistic message
@@ -427,6 +709,7 @@ export default function ChatScreen({ route, navigation }) {
       sender: myId,
       text: messageText,
       attachment: previewUri,
+      replyTo: replyTarget || null,
       deliveredTo: [],
       readBy: [myId],
       createdAt: new Date().toISOString()
@@ -435,6 +718,7 @@ export default function ChatScreen({ route, navigation }) {
     setMessages(prev => [...prev, optimisticMsg]);
     setInputText('');
     setAttachedImage(null);
+    setReplyToMessage(null);
     setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 100);
 
     try {
@@ -442,6 +726,9 @@ export default function ChatScreen({ route, navigation }) {
       if (selectedAsset && isLocalImageAsset(selectedAsset)) {
         const formData = new FormData();
         formData.append('text', messageText);
+        if (replyTarget?._id) {
+          formData.append('replyTo', toIdStr(replyTarget._id));
+        }
         await appendAssetToFormData(formData, 'attachment', selectedAsset, 'chat', 0);
         res = await api.post(`/conversations/${conversationId}/messages`, formData, {
           timeout: 60000
@@ -449,7 +736,8 @@ export default function ChatScreen({ route, navigation }) {
       } else {
         res = await api.post(`/conversations/${conversationId}/messages`, {
           text: messageText,
-          attachment: previewUri || undefined
+          attachment: previewUri || undefined,
+          replyTo: replyTarget?._id ? toIdStr(replyTarget._id) : undefined,
         });
       }
       const savedMsg = res.data?.message;
@@ -593,6 +881,7 @@ export default function ChatScreen({ route, navigation }) {
 
     const elapsedSecs = Math.max(1, Math.round((Date.now() - recordingStartMsRef.current) / 1000));
     const sampledBars = resampleWaveform(waveformSamplesRef.current, 26);
+    const replyTarget = replyToMessage;
     const localAudioUri = await cleanupRecordingSession({ keepUri: true });
 
     if (!localAudioUri) {
@@ -611,6 +900,7 @@ export default function ChatScreen({ route, navigation }) {
       audioUrl: localAudioUri,
       audioDuration: elapsedSecs,
       waveform: sampledBars,
+      replyTo: replyTarget || null,
       isSending: true,
       deliveredTo: [],
       readBy: [myId],
@@ -618,6 +908,7 @@ export default function ChatScreen({ route, navigation }) {
     };
 
     setMessages((prev) => [...prev, optimisticVoiceMsg]);
+    setReplyToMessage(null);
     setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 100);
 
     try {
@@ -633,6 +924,9 @@ export default function ChatScreen({ route, navigation }) {
       });
       formData.append('audioDuration', String(elapsedSecs));
       formData.append('waveform', JSON.stringify(sampledBars));
+      if (replyTarget?._id) {
+        formData.append('replyTo', toIdStr(replyTarget._id));
+      }
 
       const res = await api.post(`/conversations/${conversationId}/messages`, formData, {
         timeout: 60000,
@@ -799,104 +1093,299 @@ export default function ChatScreen({ route, navigation }) {
     const senderRoll = senderObj?.rollNumber || '';
     const senderAvatarUri = resolveMediaUrl(senderObj?.avatarUrl);
     const senderColor = getSenderColor(senderIdStr);
+    const msgIdStr = toIdStr(item._id);
+    const isDeletedForEveryone = Boolean(item.deletedForEveryone);
+    const isHighlighted = highlightedMsgId === msgIdStr;
+
+    const quotedMsg = item.replyTo
+      ? (typeof item.replyTo === 'object'
+          ? item.replyTo
+          : messages.find((m) => toIdStr(m._id) === toIdStr(item.replyTo)) || null)
+      : null;
+
+    const quotedSenderName = quotedMsg
+      ? (toIdStr(quotedMsg.sender) === myId ? 'You' : (quotedMsg.sender?.name || 'Student'))
+      : 'Student';
+
+    const getQuotedSnippet = (qMsg) => {
+      if (!qMsg) return 'Original message';
+      if (qMsg.deletedForEveryone) return '🚫 This message was deleted';
+      if (qMsg.type === 'audio' || qMsg.audioUrl) {
+        const secs = Math.max(0, Math.round(Number(qMsg.audioDuration) || 0));
+        return `🎤 Voice message (${formatTimer(secs)})`;
+      }
+      if (qMsg.attachment || qMsg.imageUrl) {
+        return qMsg.text?.trim() ? `📷 ${qMsg.text.trim()}` : '📷 Photo';
+      }
+      return qMsg.text || '';
+    };
+
+    const groupedReactions = [];
+    if (Array.isArray(item.reactions) && item.reactions.length > 0 && !isDeletedForEveryone) {
+      const map = new Map();
+      for (const r of item.reactions) {
+        if (!r?.emoji) continue;
+        const entry = map.get(r.emoji) || { emoji: r.emoji, count: 0, mine: false };
+        entry.count += 1;
+        if (toIdStr(r.user) === myId) entry.mine = true;
+        map.set(r.emoji, entry);
+      }
+      map.forEach((v) => groupedReactions.push(v));
+    }
+
+    const canSwipeToReply = !isDeletedForEveryone && !item.isSending && !msgIdStr.startsWith('temp-');
 
     return (
-      <Animated.View 
-        entering={isMe ? FadeInRight.springify() : FadeInLeft.springify()}
-        style={[
-          styles.messageRow, 
-          isMe ? styles.myRow : styles.otherRow,
-          isGrouped && { marginTop: 2 }
-        ]}
+      <SwipeToReplyRow
+        enabled={canSwipeToReply}
+        isDark={isDark}
+        onSwipeReply={() => handleReplyToMessage(item)}
       >
-        {isGroup && !isMe && (
-          <View style={styles.groupMsgAvatarCol}>
-            {!isGrouped ? (
-              <View style={styles.groupMsgAvatar}>
-                {senderAvatarUri ? (
-                  <ExpoImage source={{ uri: senderAvatarUri }} style={styles.groupMsgAvatarImg} contentFit="cover" />
-                ) : (
-                  <Text style={styles.groupMsgAvatarText}>{senderDisplayName.charAt(0).toUpperCase()}</Text>
-                )}
-              </View>
-            ) : (
-              <View style={styles.groupMsgAvatarSpacer} />
-            )}
-          </View>
-        )}
-
-        <View style={{ maxWidth: isGroup && !isMe ? '76%' : '78%' }}>
-          <View style={[
-            styles.bubble, 
-            isMe ? styles.myBubble : [
-              styles.otherBubble,
-              {
-                backgroundColor: isDark ? activeColors.surfaceAlt : colors.surface,
-                borderColor: activeColors.border,
-              }
-            ],
-            isGrouped && (isMe ? styles.myGroupedBubble : styles.otherGroupedBubble)
-          ]}>
-            {isGroup && !isMe && !isGrouped && (
-              <Text style={[styles.groupSenderLabel, { color: senderColor }]} numberOfLines={1}>
-                {senderDisplayName}{senderRoll ? ` • ${senderRoll}` : ''}
-              </Text>
-            )}
-            {item.type === 'audio' || item.audioUrl ? (
-              <VoiceMessageBubble
-                messageId={toIdStr(item._id)}
-                audioUrl={item.audioUrl}
-                duration={item.audioDuration}
-                waveform={item.waveform}
-                isMe={isMe}
-                isDark={isDark}
-                isSending={Boolean(item.isSending)}
-                timestamp={new Date(item.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                tickIconName={tickIconName}
-                tickColor={tickColor}
-              />
-            ) : (
-              <>
-                {imageUrl ? (
-                  <TouchableOpacity
-                    activeOpacity={0.9}
-                    onPress={() => setPreviewImageUrl(imageUrl)}
-                  >
-                    <Image
-                      source={{ uri: imageUrl }}
-                      style={[styles.bubbleImage, !captionText && styles.bubbleImageOnly]}
-                      resizeMode="cover"
-                    />
-                  </TouchableOpacity>
-                ) : null}
-                {captionText ? (
-                  <Text style={[styles.messageText, isMe ? styles.myMessageText : { color: activeColors.text }]}>
-                    {captionText}
-                  </Text>
-                ) : null}
-                <View style={styles.bubbleMetaRow}>
-                  <Text
-                    style={[
-                      styles.messageTime,
-                      isMe ? styles.myMessageTime : { color: activeColors.textSecondary },
-                    ]}
-                  >
-                    {new Date(item.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                  </Text>
-                  {isMe && (
-                    <Ionicons
-                      name={tickIconName}
-                      size={14}
-                      color={tickColor}
-                      style={styles.tickIcon}
-                    />
+        <Animated.View
+          entering={isMe ? FadeInRight.springify() : FadeInLeft.springify()}
+          style={[
+            styles.messageRow,
+            isMe ? styles.myRow : styles.otherRow,
+            isGrouped && { marginTop: 2 },
+            groupedReactions.length > 0 && { marginBottom: 14 },
+            isHighlighted && {
+              backgroundColor: isDark ? 'rgba(10, 132, 255, 0.16)' : 'rgba(0, 122, 255, 0.10)',
+              borderRadius: 14,
+            },
+          ]}
+        >
+          {isGroup && !isMe && (
+            <View style={styles.groupMsgAvatarCol}>
+              {!isGrouped ? (
+                <View style={styles.groupMsgAvatar}>
+                  {senderAvatarUri ? (
+                    <ExpoImage source={{ uri: senderAvatarUri }} style={styles.groupMsgAvatarImg} contentFit="cover" />
+                  ) : (
+                    <Text style={styles.groupMsgAvatarText}>{senderDisplayName.charAt(0).toUpperCase()}</Text>
                   )}
                 </View>
-              </>
+              ) : (
+                <View style={styles.groupMsgAvatarSpacer} />
+              )}
+            </View>
+          )}
+
+          <View style={{ maxWidth: isGroup && !isMe ? '76%' : '78%', position: 'relative' }}>
+            {isDeletedForEveryone ? (
+              <TouchableOpacity
+                activeOpacity={0.85}
+                delayLongPress={300}
+                onLongPress={() => openMessageActions(item)}
+                style={[
+                  styles.deletedBubblePill,
+                  {
+                    backgroundColor: isDark ? 'rgba(30, 41, 59, 0.85)' : '#F1F5F9',
+                    borderColor: isDark ? 'rgba(148, 163, 184, 0.25)' : '#CBD5E1',
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.deletedBubbleText,
+                    { color: isDark ? '#94A3B8' : '#64748B' },
+                  ]}
+                >
+                  🚫 {isMe ? 'You deleted this message' : 'This message was deleted'}
+                </Text>
+              </TouchableOpacity>
+            ) : (
+              <TouchableOpacity
+                activeOpacity={0.94}
+                delayLongPress={300}
+                onLongPress={() => openMessageActions(item)}
+                style={[
+                  styles.bubble,
+                  isMe ? styles.myBubble : [
+                    styles.otherBubble,
+                    {
+                      backgroundColor: isDark ? activeColors.surfaceAlt : colors.surface,
+                      borderColor: activeColors.border,
+                    },
+                  ],
+                  isGrouped && (isMe ? styles.myGroupedBubble : styles.otherGroupedBubble),
+                ]}
+              >
+                {item.forwarded ? (
+                  <View style={styles.forwardedRow}>
+                    <Ionicons
+                      name="arrow-redo"
+                      size={11}
+                      color={isMe ? 'rgba(255, 255, 255, 0.8)' : activeColors.textSecondary}
+                    />
+                    <Text
+                      style={[
+                        styles.forwardedLabel,
+                        { color: isMe ? 'rgba(255, 255, 255, 0.8)' : activeColors.textSecondary },
+                      ]}
+                    >
+                      Forwarded
+                    </Text>
+                  </View>
+                ) : null}
+
+                {isGroup && !isMe && !isGrouped && (
+                  <Text style={[styles.groupSenderLabel, { color: senderColor }]} numberOfLines={1}>
+                    {senderDisplayName}{senderRoll ? ` • ${senderRoll}` : ''}
+                  </Text>
+                )}
+
+                {quotedMsg ? (
+                  <TouchableOpacity
+                    activeOpacity={0.75}
+                    delayLongPress={300}
+                    onLongPress={() => openMessageActions(item)}
+                    onPress={() => scrollToOriginalMessage(quotedMsg._id)}
+                    style={[
+                      styles.quotedBlock,
+                      {
+                        backgroundColor: isMe
+                          ? 'rgba(255, 255, 255, 0.16)'
+                          : isDark
+                            ? 'rgba(15, 23, 42, 0.65)'
+                            : '#F1F5F9',
+                        borderLeftColor: isMe ? '#FFFFFF' : (isDark ? '#0A84FF' : '#007AFF'),
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.quotedSender,
+                        { color: isMe ? '#FFFFFF' : (isDark ? '#38BDF8' : '#007AFF') },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {quotedSenderName}
+                    </Text>
+                    <Text
+                      style={[
+                        styles.quotedSnippet,
+                        { color: isMe ? 'rgba(255, 255, 255, 0.86)' : activeColors.textSecondary },
+                      ]}
+                      numberOfLines={2}
+                    >
+                      {getQuotedSnippet(quotedMsg)}
+                    </Text>
+                  </TouchableOpacity>
+                ) : null}
+
+                {item.type === 'audio' || item.audioUrl ? (
+                  <VoiceMessageBubble
+                    messageId={msgIdStr}
+                    audioUrl={item.audioUrl}
+                    duration={item.audioDuration}
+                    waveform={item.waveform}
+                    isMe={isMe}
+                    isDark={isDark}
+                    isSending={Boolean(item.isSending)}
+                    onLongPress={() => openMessageActions(item)}
+                    timestamp={new Date(item.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    tickIconName={tickIconName}
+                    tickColor={tickColor}
+                  />
+                ) : (
+                  <>
+                    {imageUrl ? (
+                      <TouchableOpacity
+                        activeOpacity={0.9}
+                        delayLongPress={300}
+                        onLongPress={() => openMessageActions(item)}
+                        onPress={() => setPreviewImageUrl(imageUrl)}
+                      >
+                        <Image
+                          source={{ uri: imageUrl }}
+                          style={[styles.bubbleImage, !captionText && styles.bubbleImageOnly]}
+                          resizeMode="cover"
+                        />
+                      </TouchableOpacity>
+                    ) : null}
+                    {captionText ? (
+                      <Text style={[styles.messageText, isMe ? styles.myMessageText : { color: activeColors.text }]}>
+                        {captionText}
+                      </Text>
+                    ) : null}
+                    <View style={styles.bubbleMetaRow}>
+                      {item.edited ? (
+                        <Text
+                          style={[
+                            styles.editedTag,
+                            { color: isMe ? 'rgba(226, 232, 240, 0.78)' : activeColors.textSecondary },
+                          ]}
+                        >
+                          Edited
+                        </Text>
+                      ) : null}
+                      <Text
+                        style={[
+                          styles.messageTime,
+                          isMe ? styles.myMessageTime : { color: activeColors.textSecondary },
+                        ]}
+                      >
+                        {new Date(item.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                      </Text>
+                      {isMe && (
+                        <Ionicons
+                          name={tickIconName}
+                          size={14}
+                          color={tickColor}
+                          style={styles.tickIcon}
+                        />
+                      )}
+                    </View>
+                  </>
+                )}
+              </TouchableOpacity>
             )}
+
+            {groupedReactions.length > 0 ? (
+              <View
+                style={[
+                  styles.reactionsCluster,
+                  isMe ? { right: 6 } : { left: 6 },
+                ]}
+              >
+                {groupedReactions.map((r) => (
+                  <TouchableOpacity
+                    key={r.emoji}
+                    activeOpacity={0.75}
+                    onPress={() => {
+                      triggerHaptic('selection');
+                      handleToggleReaction(item, r.emoji);
+                    }}
+                    style={[
+                      styles.reactionChip,
+                      {
+                        backgroundColor: r.mine
+                          ? (isDark ? '#1D4ED8' : '#DBEAFE')
+                          : (isDark ? '#1E293B' : '#FFFFFF'),
+                        borderColor: r.mine
+                          ? (isDark ? '#60A5FA' : '#93C5FD')
+                          : (isDark ? '#334155' : '#E2E8F0'),
+                      },
+                    ]}
+                  >
+                    <Text style={styles.reactionEmojiText}>{r.emoji}</Text>
+                    {r.count > 1 ? (
+                      <Text
+                        style={[
+                          styles.reactionCountText,
+                          { color: isDark ? '#E2E8F0' : '#0F172A' },
+                        ]}
+                      >
+                        {r.count}
+                      </Text>
+                    ) : null}
+                  </TouchableOpacity>
+                ))}
+              </View>
+            ) : null}
           </View>
-        </View>
-      </Animated.View>
+        </Animated.View>
+      </SwipeToReplyRow>
     );
   };
 
@@ -1368,10 +1857,27 @@ export default function ChatScreen({ route, navigation }) {
             renderItem={renderMessageItem}
             contentContainerStyle={styles.messagesList}
             keyboardShouldPersistTaps="handled"
-            onContentSizeChange={() => flatListRef.current?.scrollToEnd({ animated: true })}
-            onLayout={() => flatListRef.current?.scrollToEnd({ animated: true })}
+            onScrollToIndexFailed={({ index }) => {
+              setTimeout(() => {
+                flatListRef.current?.scrollToIndex({ index, animated: true, viewPosition: 0.4 });
+              }, 120);
+            }}
           />
         )}
+
+        {toastMessage ? (
+          <View pointerEvents="none" style={styles.toastWrap}>
+            <View
+              style={[
+                styles.toastPill,
+                { backgroundColor: isDark ? 'rgba(30, 41, 59, 0.94)' : 'rgba(15, 23, 42, 0.88)' },
+              ]}
+            >
+              <Ionicons name="checkmark-circle" size={16} color="#34D399" />
+              <Text style={styles.toastText}>{toastMessage}</Text>
+            </View>
+          </View>
+        ) : null}
 
         {/* Recipient Typing Indicator */}
         {isRecipientTyping && (
@@ -1381,6 +1887,59 @@ export default function ChatScreen({ route, navigation }) {
             </Text>
           </View>
         )}
+
+        {/* Inline Edit Banner OR Reply Preview Banner */}
+        {editingMessage ? (
+          <View
+            style={[
+              styles.composerContextBanner,
+              {
+                backgroundColor: isDark ? activeColors.surfaceAlt : colors.surface,
+                borderTopColor: activeColors.border,
+              },
+            ]}
+          >
+            <View style={[styles.composerContextAccent, { backgroundColor: isDark ? '#0A84FF' : '#007AFF' }]} />
+            <View style={styles.composerContextTextCol}>
+              <Text style={[styles.composerContextTitle, { color: isDark ? '#0A84FF' : '#007AFF' }]}>
+                Editing Message
+              </Text>
+              <Text style={[styles.composerContextSnippet, { color: activeColors.textSecondary }]} numberOfLines={1}>
+                {editingMessage.text}
+              </Text>
+            </View>
+            <TouchableOpacity onPress={handleCancelEdit} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+              <Ionicons name="close-circle" size={20} color={activeColors.textSecondary} />
+            </TouchableOpacity>
+          </View>
+        ) : replyToMessage ? (
+          <View
+            style={[
+              styles.composerContextBanner,
+              {
+                backgroundColor: isDark ? activeColors.surfaceAlt : colors.surface,
+                borderTopColor: activeColors.border,
+              },
+            ]}
+          >
+            <View style={[styles.composerContextAccent, { backgroundColor: isDark ? '#0A84FF' : '#007AFF' }]} />
+            <View style={styles.composerContextTextCol}>
+              <Text style={[styles.composerContextTitle, { color: isDark ? '#0A84FF' : '#007AFF' }]} numberOfLines={1}>
+                Replying to {toIdStr(replyToMessage.sender) === myId ? 'You' : (replyToMessage.sender?.name || 'Student')}
+              </Text>
+              <Text style={[styles.composerContextSnippet, { color: activeColors.textSecondary }]} numberOfLines={1}>
+                {replyToMessage.type === 'audio' || replyToMessage.audioUrl
+                  ? '🎤 Voice message'
+                  : (replyToMessage.attachment || replyToMessage.imageUrl)
+                    ? (replyToMessage.text?.trim() ? `📷 ${replyToMessage.text.trim()}` : '📷 Photo')
+                    : replyToMessage.text}
+              </Text>
+            </View>
+            <TouchableOpacity onPress={() => setReplyToMessage(null)} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+              <Ionicons name="close-circle" size={20} color={activeColors.textSecondary} />
+            </TouchableOpacity>
+          </View>
+        ) : null}
 
         {/* Image Attachment Preview */}
         {attachedImage && (
@@ -1538,12 +2097,15 @@ export default function ChatScreen({ route, navigation }) {
               }
             ]}
           >
-            <TouchableOpacity onPress={handleAttachImage} style={styles.attachBtn}>
-              <Feather name="image" size={20} color={activeColors.textSecondary} />
-            </TouchableOpacity>
-            
+            {!editingMessage ? (
+              <TouchableOpacity onPress={handleAttachImage} style={styles.attachBtn}>
+                <Feather name="image" size={20} color={activeColors.textSecondary} />
+              </TouchableOpacity>
+            ) : null}
+
             <TextInput
-              placeholder="Message"
+              ref={inputRef}
+              placeholder={editingMessage ? 'Edit message' : 'Message'}
               value={inputText}
               onChangeText={handleTextChange}
               style={[
@@ -1559,7 +2121,7 @@ export default function ChatScreen({ route, navigation }) {
               placeholderTextColor={isDark ? '#94A3B8' : '#64748B'}
             />
 
-            {!inputText.trim() && !attachedImage ? (
+            {!editingMessage && !inputText.trim() && !attachedImage ? (
               <TouchableOpacity
                 style={[
                   styles.iosMicBtn,
@@ -1578,14 +2140,15 @@ export default function ChatScreen({ route, navigation }) {
                 style={[
                   styles.sendBtn,
                   { backgroundColor: isDark ? '#0A84FF' : '#007AFF' },
+                  editingMessage && !inputText.trim() && { opacity: 0.5 },
                 ]}
                 onPress={handleSend}
-                disabled={sending}
+                disabled={sending || (Boolean(editingMessage) && !inputText.trim())}
               >
                 {sending ? (
                   <ActivityIndicator size="small" color="#fff" />
                 ) : (
-                  <Ionicons name="arrow-up" size={20} color="#fff" />
+                  <Ionicons name={editingMessage ? 'checkmark' : 'arrow-up'} size={20} color="#fff" />
                 )}
               </TouchableOpacity>
             )}
@@ -1621,6 +2184,45 @@ export default function ChatScreen({ route, navigation }) {
           ) : null}
         </TouchableOpacity>
       </Modal>
+
+      <MessageActionSheet
+        visible={Boolean(actionMessage)}
+        message={actionMessage}
+        isMe={toIdStr(actionMessage?.sender) === myId}
+        isGroup={isGroup}
+        myId={myId}
+        isDark={isDark}
+        onClose={() => setActionMessage(null)}
+        onSelectReaction={handleToggleReaction}
+        onReply={handleReplyToMessage}
+        onCopy={handleCopyMessage}
+        onEdit={handleStartEdit}
+        onForward={(msg) => setForwardMessage(msg)}
+        onInfo={(msg) => setInfoMessage(msg)}
+        onDeleteForMe={handleDeleteForMe}
+        onDeleteForEveryone={handleDeleteForEveryone}
+      />
+
+      <ForwardModal
+        visible={Boolean(forwardMessage)}
+        conversationId={conversationId}
+        message={forwardMessage}
+        myId={myId}
+        isDark={isDark}
+        colors={activeColors}
+        onClose={() => setForwardMessage(null)}
+        onForwarded={(count) => showToast(`Forwarded to ${count} chat${count === 1 ? '' : 's'}`)}
+      />
+
+      <MessageInfoModal
+        visible={Boolean(infoMessage)}
+        conversationId={conversationId}
+        message={infoMessage}
+        refreshTrigger={infoRefreshTick}
+        isDark={isDark}
+        colors={activeColors}
+        onClose={() => setInfoMessage(null)}
+      />
     </SafeAreaView>
   );
 }
@@ -1727,6 +2329,127 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
     marginTop: 3,
     gap: 3
+  },
+  editedTag: {
+    fontSize: 10,
+    fontStyle: 'italic',
+    marginRight: 3,
+  },
+  forwardedRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginBottom: 4,
+  },
+  forwardedLabel: {
+    fontSize: 11,
+    fontStyle: 'italic',
+    fontWeight: '600',
+  },
+  quotedBlock: {
+    borderLeftWidth: 3,
+    borderRadius: 8,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    marginBottom: 6,
+  },
+  quotedSender: {
+    fontSize: 11,
+    fontWeight: '700',
+    marginBottom: 1,
+  },
+  quotedSnippet: {
+    fontSize: 12,
+    lineHeight: 16,
+  },
+  deletedBubblePill: {
+    borderRadius: 16,
+    borderWidth: 1,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+  },
+  deletedBubbleText: {
+    fontSize: 13,
+    fontStyle: 'italic',
+  },
+  reactionsCluster: {
+    position: 'absolute',
+    bottom: -11,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    zIndex: 3,
+  },
+  reactionChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 999,
+    borderWidth: 1,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.12,
+    shadowRadius: 3,
+    elevation: 2,
+  },
+  reactionEmojiText: {
+    fontSize: 12,
+  },
+  reactionCountText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  composerContextBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    gap: 10,
+  },
+  composerContextAccent: {
+    width: 3,
+    height: 32,
+    borderRadius: 2,
+  },
+  composerContextTextCol: {
+    flex: 1,
+  },
+  composerContextTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  composerContextSnippet: {
+    fontSize: 12,
+    marginTop: 1,
+  },
+  toastWrap: {
+    position: 'absolute',
+    bottom: 84,
+    left: 0,
+    right: 0,
+    alignItems: 'center',
+    zIndex: 20,
+  },
+  toastPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 999,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.2,
+    shadowRadius: 8,
+    elevation: 6,
+  },
+  toastText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '600',
   },
   messageTime: { fontSize: 10, color: colors.textSecondary },
   myMessageTime: { color: 'rgba(226, 232, 240, 0.85)' },
