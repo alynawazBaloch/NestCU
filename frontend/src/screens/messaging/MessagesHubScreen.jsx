@@ -15,6 +15,7 @@ import { useIsFocused } from '@react-navigation/native';
 import { Feather, Ionicons } from '@expo/vector-icons';
 import { Image as ExpoImage } from 'expo-image';
 import { colors, spacing, typography, radii } from '../../theme';
+import { useTheme } from '../../context/ThemeContext';
 import api, { resolveMediaUrl } from '../../utils/api';
 import { fetchWithCache, invalidateCache } from '../../utils/queryCache';
 import { useAuthStore } from '../../store/authStore';
@@ -24,6 +25,7 @@ import { useTabBarScroll } from '../../context/TabBarScrollContext';
 export default function MessagesHubScreen({ route, navigation }) {
   const currentUser = useAuthStore(state => state.user);
   const setUnreadMessagesCount = useAuthStore(state => state.setUnreadMessagesCount);
+  const { isDark, colors: themeColors } = useTheme();
   const { on, off } = useSocket();
   const { handleTabBarScroll } = useTabBarScroll();
 
@@ -356,7 +358,7 @@ export default function MessagesHubScreen({ route, navigation }) {
       const isCreator = item.createdBy && ((item.createdBy?._id || item.createdBy)?.toString() === myId);
 
       return (
-        <View style={styles.rowContainer}>
+        <View style={[styles.rowContainer, { backgroundColor: themeColors.card, borderBottomColor: themeColors.border }]}>
           <TouchableOpacity
             style={styles.rowMain}
             onPress={() => navigation.navigate('Chat', {
@@ -366,7 +368,7 @@ export default function MessagesHubScreen({ route, navigation }) {
             activeOpacity={0.7}
           >
             <View style={[styles.avatarContainer, isUnread && styles.avatarUnreadRing]}>
-              <View style={[styles.avatar, { backgroundColor: '#ECFDF5' }]}>
+              <View style={[styles.avatar, { backgroundColor: isDark ? 'rgba(5, 150, 105, 0.2)' : '#ECFDF5' }]}>
                 {groupAvatarUri ? (
                   <ExpoImage
                     source={{ uri: groupAvatarUri }}
@@ -384,18 +386,18 @@ export default function MessagesHubScreen({ route, navigation }) {
             <View style={{ flex: 1 }}>
               <View style={styles.rowHeader}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1, marginRight: 8 }}>
-                  <Text style={[styles.nameText, isUnread && styles.nameUnread]} numberOfLines={1}>
+                  <Text style={[styles.nameText, { color: themeColors.text }, isUnread && styles.nameUnread]} numberOfLines={1}>
                     {item.groupName || 'Campus Group'}
                   </Text>
-                  <View style={styles.groupBadgeChip}>
+                  <View style={[styles.groupBadgeChip, { backgroundColor: isDark ? 'rgba(16, 185, 129, 0.18)' : '#ECFDF5', borderColor: isDark ? 'rgba(16, 185, 129, 0.35)' : '#A7F3D0' }]}>
                     <Text style={styles.groupBadgeChipText}>GROUP</Text>
                   </View>
                 </View>
-                <Text style={styles.timeText}>{getFormattedTime(item.lastMessage?.createdAt || item.updatedAt)}</Text>
+                <Text style={[styles.timeText, { color: themeColors.textSecondary }]}>{getFormattedTime(item.lastMessage?.createdAt || item.updatedAt)}</Text>
               </View>
 
               <View style={styles.rowBody}>
-                <Text style={[styles.previewText, isUnread && styles.previewUnread]} numberOfLines={1}>
+                <Text style={[styles.previewText, { color: isUnread ? themeColors.text : themeColors.textSecondary }, isUnread && styles.previewUnread]} numberOfLines={1}>
                   {groupPreview}
                 </Text>
                 <View style={styles.indicators}>
@@ -419,7 +421,7 @@ export default function MessagesHubScreen({ route, navigation }) {
               }
             }}
           >
-            <Feather name={isCreator ? 'trash-2' : 'info'} size={18} color={colors.textSecondary} />
+            <Feather name={isCreator ? 'trash-2' : 'info'} size={18} color={themeColors.textSecondary} />
           </TouchableOpacity>
         </View>
       );
@@ -436,7 +438,7 @@ export default function MessagesHubScreen({ route, navigation }) {
     const incomingReq = isIncomingMsgRequest(item);
 
     return (
-      <View style={styles.rowContainer}>
+      <View style={[styles.rowContainer, { backgroundColor: themeColors.card, borderBottomColor: themeColors.border }]}>
         <TouchableOpacity
           style={styles.rowMain}
           onPress={() => navigation.navigate('Chat', {
@@ -451,7 +453,7 @@ export default function MessagesHubScreen({ route, navigation }) {
         >
           {/* Avatar with blue ring if unread */}
           <View style={[styles.avatarContainer, isUnread && styles.avatarUnreadRing]}>
-            <View style={styles.avatar}>
+            <View style={[styles.avatar, { backgroundColor: isDark ? 'rgba(37, 99, 235, 0.22)' : colors.primaryLight }]}>
               {avatarUri ? (
                 <ExpoImage
                   source={{ uri: avatarUri }}
@@ -469,31 +471,31 @@ export default function MessagesHubScreen({ route, navigation }) {
           {/* Details */}
           <View style={{ flex: 1 }}>
             <View style={styles.rowHeader}>
-              <Text style={[styles.nameText, isUnread && styles.nameUnread]}>{recipient.name}</Text>
-              <Text style={styles.timeText}>{getFormattedTime(item.lastMessage?.createdAt || item.updatedAt)}</Text>
+              <Text style={[styles.nameText, { color: themeColors.text }, isUnread && styles.nameUnread]}>{recipient.name}</Text>
+              <Text style={[styles.timeText, { color: themeColors.textSecondary }]}>{getFormattedTime(item.lastMessage?.createdAt || item.updatedAt)}</Text>
             </View>
 
             <View style={styles.rowBody}>
-              <Text style={[styles.previewText, isUnread && styles.previewUnread]} numberOfLines={1}>
+              <Text style={[styles.previewText, { color: isUnread ? themeColors.text : themeColors.textSecondary }, isUnread && styles.previewUnread]} numberOfLines={1}>
                 {isLastMsgMine ? 'You: ' : ''}{item.lastMessage?.text || (item.lastMessage?.createdAt ? 'Sent a photo' : 'No messages yet')}
               </Text>
 
               {/* Unread badge, Message Request Status & Work Context Chip */}
               <View style={styles.indicators}>
                 {outgoingReq ? (
-                  <View style={styles.requestSentChip}>
-                    <Text style={styles.requestSentChipText}>Request Sent</Text>
+                  <View style={[styles.requestSentChip, { backgroundColor: themeColors.surfaceAlt, borderColor: themeColors.border }]}>
+                    <Text style={[styles.requestSentChipText, { color: themeColors.textSecondary }]}>Request Sent</Text>
                   </View>
                 ) : incomingReq ? (
-                  <View style={styles.incomingReqChip}>
-                    <Text style={styles.incomingReqChipText}>Message Request</Text>
+                  <View style={[styles.incomingReqChip, { backgroundColor: isDark ? 'rgba(245, 158, 11, 0.2)' : '#FEF3C7', borderColor: isDark ? 'rgba(245, 158, 11, 0.4)' : '#FCD34D' }]}>
+                    <Text style={[styles.incomingReqChipText, { color: isDark ? '#FBBF24' : '#B45309' }]}>Message Request</Text>
                   </View>
                 ) : workCtxLabel ? (
-                  <View style={styles.contextChip}>
+                  <View style={[styles.contextChip, { backgroundColor: themeColors.surfaceAlt }]}>
                     <Text style={styles.contextChipText}>{workCtxLabel}</Text>
                   </View>
                 ) : item.context?.module ? (
-                  <View style={styles.contextChip}>
+                  <View style={[styles.contextChip, { backgroundColor: themeColors.surfaceAlt }]}>
                     {renderContextIcon(item.context.module)}
                     <Text style={styles.contextChipText}>{item.context.module.toUpperCase()}</Text>
                   </View>
@@ -511,25 +513,25 @@ export default function MessagesHubScreen({ route, navigation }) {
 
         {/* Delete Action Icon */}
         <TouchableOpacity style={styles.deleteBtn} onPress={() => handleDelete(item._id)}>
-          <Feather name="trash-2" size={18} color={colors.textSecondary} />
+          <Feather name="trash-2" size={18} color={themeColors.textSecondary} />
         </TouchableOpacity>
       </View>
     );
   };
 
   return (
-    <SafeAreaView style={styles.container}>
+    <SafeAreaView style={[styles.container, { backgroundColor: themeColors.background }]}>
       {/* Top Action Header: Find People / Friends + New Group */}
-      <View style={styles.topHeader}>
-        <Text style={styles.headerBrandTitle}>Messages</Text>
+      <View style={[styles.topHeader, { backgroundColor: themeColors.surface }]}>
+        <Text style={[styles.headerBrandTitle, { color: themeColors.text }]}>Messages</Text>
         <View style={styles.headerActionBtns}>
           <TouchableOpacity
-            style={styles.directoryPillBtn}
+            style={[styles.directoryPillBtn, { backgroundColor: isDark ? 'rgba(37, 99, 235, 0.2)' : '#EFF6FF', borderColor: isDark ? 'rgba(59, 130, 246, 0.4)' : '#BFDBFE' }]}
             onPress={() => navigation.navigate('PeopleDirectory', { initialTab: pendingRequestsCount > 0 ? 'requests' : 'find' })}
             activeOpacity={0.85}
           >
-            <Ionicons name="person-add-outline" size={15} color={colors.primary} />
-            <Text style={styles.directoryPillText}>Find People</Text>
+            <Ionicons name="person-add-outline" size={15} color={themeColors.primary} />
+            <Text style={[styles.directoryPillText, { color: themeColors.primary }]}>Find People</Text>
             {pendingRequestsCount > 0 && (
               <View style={styles.reqBadge}>
                 <Text style={styles.reqBadgeText}>{pendingRequestsCount}</Text>
@@ -549,15 +551,15 @@ export default function MessagesHubScreen({ route, navigation }) {
       </View>
 
       {/* Search & Filter Header */}
-      <View style={styles.searchContainer}>
-        <View style={styles.searchWrapper}>
-          <Feather name="search" size={18} color={colors.textSecondary} />
+      <View style={[styles.searchContainer, { borderBottomColor: themeColors.border, backgroundColor: themeColors.surface }]}>
+        <View style={[styles.searchWrapper, { backgroundColor: themeColors.inputBg, borderColor: themeColors.border, borderWidth: 1 }]}>
+          <Feather name="search" size={18} color={themeColors.textSecondary} />
           <TextInput
             placeholder="Search chats, Roll No., or groups..."
             value={search}
             onChangeText={setSearch}
-            style={styles.searchInput}
-            placeholderTextColor={colors.textSecondary}
+            style={[styles.searchInput, { color: themeColors.text }]}
+            placeholderTextColor={themeColors.textSecondary}
           />
         </View>
         <View style={styles.filterRow}>
@@ -573,10 +575,20 @@ export default function MessagesHubScreen({ route, navigation }) {
           ].map((f) => (
             <TouchableOpacity
               key={f.key}
-              style={[styles.filterChip, activeFilter === f.key && styles.filterChipActive]}
+              style={[
+                styles.filterChip,
+                { backgroundColor: isDark ? '#0F172A' : '#F1F5F9' },
+                activeFilter === f.key && { backgroundColor: isDark ? themeColors.primary : '#181A1F' },
+              ]}
               onPress={() => setActiveFilter(f.key)}
             >
-              <Text style={[styles.filterChipText, activeFilter === f.key && styles.filterChipTextActive]}>
+              <Text
+                style={[
+                  styles.filterChipText,
+                  { color: themeColors.textSecondary },
+                  activeFilter === f.key && styles.filterChipTextActive,
+                ]}
+              >
                 {f.label}
               </Text>
               {f.badge > 0 && activeFilter !== f.key ? <View style={styles.filterReqDot} /> : null}
@@ -587,7 +599,7 @@ export default function MessagesHubScreen({ route, navigation }) {
 
       {loading ? (
         <View style={styles.loadingContainer}>
-          <ActivityIndicator size="large" color={colors.primary} />
+          <ActivityIndicator size="large" color={themeColors.primary} />
         </View>
       ) : (
         <FlatList
@@ -597,11 +609,11 @@ export default function MessagesHubScreen({ route, navigation }) {
           contentContainerStyle={styles.listContent}
           onScroll={handleTabBarScroll}
           scrollEventThrottle={16}
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={themeColors.primary} />}
           ListHeaderComponent={
             activeFilter === 'requests' && groupInvites.length > 0 ? (
               <View style={styles.invitesHeaderWrap}>
-                <Text style={styles.requestsSectionLabel}>
+                <Text style={[styles.requestsSectionLabel, { color: themeColors.textSecondary }]}>
                   GROUP INVITATIONS ({groupInvites.length})
                 </Text>
                 {groupInvites.map((inv) => {
@@ -612,9 +624,9 @@ export default function MessagesHubScreen({ route, navigation }) {
                   const isBusy = busyInviteId === inv._id;
 
                   return (
-                    <View key={inv._id} style={styles.groupInviteCard}>
+                    <View key={inv._id} style={[styles.groupInviteCard, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
                       <View style={styles.groupInviteTop}>
-                        <View style={[styles.avatar, { backgroundColor: '#ECFDF5', width: 46, height: 46 }]}>
+                        <View style={[styles.avatar, { backgroundColor: isDark ? 'rgba(5, 150, 105, 0.2)' : '#ECFDF5', width: 46, height: 46 }]}>
                           {grpAvatarUri ? (
                             <ExpoImage source={{ uri: grpAvatarUri }} style={styles.avatarImage} contentFit="cover" />
                           ) : (
@@ -622,15 +634,15 @@ export default function MessagesHubScreen({ route, navigation }) {
                           )}
                         </View>
                         <View style={{ flex: 1 }}>
-                          <Text style={styles.groupInviteTitle} numberOfLines={1}>
+                          <Text style={[styles.groupInviteTitle, { color: themeColors.text }]} numberOfLines={1}>
                             {grp.groupName || 'Campus Group'}
                           </Text>
-                          <Text style={styles.groupInviteMeta}>
+                          <Text style={[styles.groupInviteMeta, { color: themeColors.textSecondary }]}>
                             Invited by {inviter.name || 'A friend'}
                             {inviter.rollNumber ? ` (${inviter.rollNumber})` : ''} · {memberCount} member{memberCount === 1 ? '' : 's'}
                           </Text>
                           {grp.groupDescription ? (
-                            <Text style={styles.groupInviteDesc} numberOfLines={2}>
+                            <Text style={[styles.groupInviteDesc, { color: themeColors.textSecondary }]} numberOfLines={2}>
                               {grp.groupDescription}
                             </Text>
                           ) : null}
@@ -648,7 +660,7 @@ export default function MessagesHubScreen({ route, navigation }) {
                           <Text style={styles.acceptInviteText}>{isBusy ? 'Joining...' : 'Accept'}</Text>
                         </TouchableOpacity>
                         <TouchableOpacity
-                          style={[styles.rejectInviteBtn, isBusy && { opacity: 0.65 }]}
+                          style={[styles.rejectInviteBtn, isDark && { backgroundColor: 'rgba(220, 38, 38, 0.16)', borderColor: 'rgba(220, 38, 38, 0.4)' }, isBusy && { opacity: 0.65 }]}
                           onPress={() => handleRejectGroupInvite(inv)}
                           disabled={isBusy}
                           activeOpacity={0.85}
@@ -661,7 +673,7 @@ export default function MessagesHubScreen({ route, navigation }) {
                   );
                 })}
                 {filteredConversations.length > 0 && (
-                  <Text style={[styles.requestsSectionLabel, { marginTop: 10 }]}>
+                  <Text style={[styles.requestsSectionLabel, { marginTop: 10, color: themeColors.textSecondary }]}>
                     DIRECT MESSAGE REQUESTS ({filteredConversations.length})
                   </Text>
                 )}
@@ -671,11 +683,11 @@ export default function MessagesHubScreen({ route, navigation }) {
           ListEmptyComponent={
             activeFilter === 'requests' && groupInvites.length > 0 ? null : (
               <View style={styles.emptyContainer}>
-                <Feather name="message-square" size={48} color={colors.textTertiary} />
-                <Text style={styles.emptyTitle}>
+                <Feather name="message-square" size={48} color={themeColors.textTertiary} />
+                <Text style={[styles.emptyTitle, { color: themeColors.text }]}>
                   {activeFilter === 'requests' ? 'No Requests' : 'No Conversations'}
                 </Text>
-                <Text style={styles.emptySubtitle}>
+                <Text style={[styles.emptySubtitle, { color: themeColors.textSecondary }]}>
                   {activeFilter === 'requests'
                     ? 'Group invitations and non-friend message requests appear here for your approval.'
                     : 'Start a chat from listings, Friends, or Find People!'}

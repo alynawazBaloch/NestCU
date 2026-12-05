@@ -16,7 +16,8 @@ import { useFocusEffect } from '@react-navigation/native';
 import Animated, { FadeInDown } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';
 import { colors, typography, spacing, radii, shadows } from '../../theme';
-import api from '../../utils/api';
+import { useTheme } from '../../context/ThemeContext';
+import api, { isRequestCanceled, retryOnNetworkError } from '../../utils/api';
 import { fetchWithCache } from '../../utils/queryCache';
 import SkeletonShimmer from '../../components/animated/SkeletonShimmer';
 import BottomSheet from '../../components/animated/BottomSheet';
@@ -27,8 +28,10 @@ const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const CARD_WIDTH = (SCREEN_WIDTH - spacing.xl * 2 - spacing.md) / 2;
 
 export default function TechMarketplaceScreen({ navigation }) {
+  const { isDark, colors: activeColors } = useTheme();
   const toastRef = useRef(null);
   const filterSheetRef = useRef(null);
+  const abortControllerRef = useRef(null);
 
   const [techItems, setTechItems] = useState([]);
   const [savedItemIds, setSavedItemIds] = useState(new Set());
@@ -54,6 +57,12 @@ export default function TechMarketplaceScreen({ navigation }) {
   const accessoryTypes = ['Charger', 'Mouse', 'Keyboard', 'Headphone', 'Bag/Sleeve', 'Hub/Adapter'];
 
   const fetchTechItems = useCallback(async () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     const params = {};
     if (selectedCategory && selectedCategory !== 'All') params.category = selectedCategory;
     if (selectedCondition) params.condition = selectedCondition;
@@ -73,8 +82,11 @@ export default function TechMarketplaceScreen({ navigation }) {
         cacheKey,
         async () => {
           const [techRes, savedRes] = await Promise.all([
-            api.get('/tech', { params }),
-            api.get('/tech/saved').catch(() => ({ data: { savedTech: [] } }))
+            retryOnNetworkError(
+              () => api.get('/tech', { params, signal: controller.signal }),
+              { retries: 1, delayMs: 800, signal: controller.signal }
+            ),
+            api.get('/tech/saved', { signal: controller.signal }).catch(() => ({ data: { savedTech: [] } }))
           ]);
           return {
             techItems: techRes.data.techItems || [],
@@ -83,6 +95,7 @@ export default function TechMarketplaceScreen({ navigation }) {
         },
         {
           onData: (cached, { fromCache }) => {
+            if (controller.signal.aborted) return;
             if (fromCache) hadCache = true;
             setTechItems(cached?.techItems || []);
             setSavedItemIds(new Set(cached?.savedIds || []));
@@ -91,12 +104,15 @@ export default function TechMarketplaceScreen({ navigation }) {
         }
       );
     } catch (e) {
+      if (isRequestCanceled(e) || controller.signal.aborted) return;
       console.error('Error fetching tech items:', e);
       if (!hadCache) {
         toastRef.current?.show('Failed to fetch tech items', 'error');
       }
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+      }
     }
   }, [
     selectedCategory, 
@@ -118,6 +134,11 @@ export default function TechMarketplaceScreen({ navigation }) {
   useFocusEffect(
     useCallback(() => {
       fetchTechItems();
+      return () => {
+        if (abortControllerRef.current) {
+          abortControllerRef.current.abort();
+        }
+      };
     }, [fetchTechItems])
   );
 
@@ -223,57 +244,57 @@ export default function TechMarketplaceScreen({ navigation }) {
   };
 
   return (
-    <SafeAreaView style={styles.container}>
+    <SafeAreaView style={[styles.container, { backgroundColor: activeColors.background }]}>
       {/* Header */}
-      <View style={styles.header}>
+      <View style={[styles.header, { backgroundColor: activeColors.surface, borderBottomColor: activeColors.border }]}>
         <TouchableOpacity 
           onPress={() => navigation.canGoBack() ? navigation.goBack() : navigation.navigate('MainTab')} 
           hitSlop={10}
           style={styles.iconBtn}
         >
-          <Feather name="arrow-left" size={22} color={colors.text} />
+          <Feather name="arrow-left" size={22} color={activeColors.text} />
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>Tech Resale</Text>
+        <Text style={[styles.headerTitle, { color: activeColors.text }]}>Tech Resale</Text>
         <TouchableOpacity 
           onPress={() => navigation.navigate('MyTechListings')} 
-          style={styles.myListingsBtn}
+          style={[styles.myListingsBtn, isDark && { backgroundColor: 'rgba(37, 99, 235, 0.2)' }]}
         >
-          <Feather name="cpu" size={16} color={colors.primary} />
-          <Text style={styles.myListingsBtnText}>My Tech</Text>
+          <Feather name="cpu" size={16} color={activeColors.primary} />
+          <Text style={[styles.myListingsBtnText, { color: activeColors.primary }]}>My Tech</Text>
         </TouchableOpacity>
       </View>
 
       {/* Search Input Bar */}
-      <View style={styles.searchBarContainer}>
-        <Feather name="search" size={18} color={colors.textSecondary} style={{ marginRight: spacing.sm }} />
+      <View style={[styles.searchBarContainer, { backgroundColor: activeColors.inputBg, borderColor: activeColors.border }]}>
+        <Feather name="search" size={18} color={activeColors.textSecondary} style={{ marginRight: spacing.sm }} />
         <TextInput
           value={search}
           onChangeText={setSearch}
           onSubmitEditing={fetchTechItems}
           placeholder="Search laptops, specs, models, brands..."
-          placeholderTextColor={colors.textTertiary}
-          style={styles.searchInput}
+          placeholderTextColor={activeColors.textTertiary}
+          style={[styles.searchInput, { color: activeColors.text }]}
           returnKeyType="search"
         />
         {search ? (
           <TouchableOpacity onPress={() => { setSearch(''); }} style={{ padding: 4 }}>
-            <Feather name="x" size={16} color={colors.textTertiary} />
+            <Feather name="x" size={16} color={activeColors.textTertiary} />
           </TouchableOpacity>
         ) : null}
         <TouchableOpacity 
           onPress={() => filterSheetRef.current?.show()} 
-          style={[styles.filterActionBtn, hasActiveFilters && styles.filterActionBtnActive]}
+          style={[styles.filterActionBtn, { backgroundColor: activeColors.surfaceAlt }, hasActiveFilters && styles.filterActionBtnActive]}
         >
           <Feather 
             name="sliders" 
             size={18} 
-            color={hasActiveFilters ? '#FFFFFF' : colors.textSecondary} 
+            color={hasActiveFilters ? '#FFFFFF' : activeColors.textSecondary} 
           />
         </TouchableOpacity>
       </View>
 
       {/* Category Tabs with Underline */}
-      <View style={styles.categoryRow}>
+      <View style={[styles.categoryRow, { backgroundColor: activeColors.surface, borderBottomColor: activeColors.border }]}>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.categoryScroll}>
           {categories.map(cat => {
             const isActive = selectedCategory === cat;
@@ -283,7 +304,7 @@ export default function TechMarketplaceScreen({ navigation }) {
                 style={[styles.categoryTab, isActive && styles.categoryTabActive]}
                 onPress={() => setSelectedCategory(cat)}
               >
-                <Text style={[styles.categoryTabText, isActive && styles.categoryTabTextActive]}>
+                <Text style={[styles.categoryTabText, { color: activeColors.textSecondary }, isActive && styles.categoryTabTextActive]}>
                   {cat}
                 </Text>
                 {isActive && <View style={styles.activeUnderline} />}
@@ -295,13 +316,13 @@ export default function TechMarketplaceScreen({ navigation }) {
 
       {/* Quick Active Filter Pills */}
       {hasActiveFilters && (
-        <View style={styles.filtersRow}>
+        <View style={[styles.filtersRow, { backgroundColor: activeColors.surface, borderBottomColor: activeColors.border }]}>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filtersScroll}>
             {selectedCondition ? (
               <View style={styles.activeFilterPill}>
                 <Text style={styles.activeFilterPillText}>{selectedCondition}</Text>
                 <TouchableOpacity onPress={() => setSelectedCondition('')}>
-                  <Feather name="x" size={12} color={colors.primary} />
+                  <Feather name="x" size={12} color={activeColors.primary} />
                 </TouchableOpacity>
               </View>
             ) : null}
@@ -309,7 +330,7 @@ export default function TechMarketplaceScreen({ navigation }) {
               <View style={styles.activeFilterPill}>
                 <Text style={styles.activeFilterPillText}>Brand: {selectedBrand}</Text>
                 <TouchableOpacity onPress={() => setSelectedBrand('')}>
-                  <Feather name="x" size={12} color={colors.primary} />
+                  <Feather name="x" size={12} color={activeColors.primary} />
                 </TouchableOpacity>
               </View>
             ) : null}
@@ -317,7 +338,7 @@ export default function TechMarketplaceScreen({ navigation }) {
               <View style={styles.activeFilterPill}>
                 <Text style={styles.activeFilterPillText}>RAM ≥ {selectedMinRam}GB</Text>
                 <TouchableOpacity onPress={() => setSelectedMinRam('')}>
-                  <Feather name="x" size={12} color={colors.primary} />
+                  <Feather name="x" size={12} color={activeColors.primary} />
                 </TouchableOpacity>
               </View>
             ) : null}
@@ -325,7 +346,7 @@ export default function TechMarketplaceScreen({ navigation }) {
               <View style={styles.activeFilterPill}>
                 <Text style={styles.activeFilterPillText}>Warranty</Text>
                 <TouchableOpacity onPress={() => setWarrantyOnly(false)}>
-                  <Feather name="x" size={12} color={colors.primary} />
+                  <Feather name="x" size={12} color={activeColors.primary} />
                 </TouchableOpacity>
               </View>
             ) : null}
@@ -333,7 +354,7 @@ export default function TechMarketplaceScreen({ navigation }) {
               <View style={styles.activeFilterPill}>
                 <Text style={styles.activeFilterPillText}>Bundles Only</Text>
                 <TouchableOpacity onPress={() => setBundleOnly(false)}>
-                  <Feather name="x" size={12} color={colors.primary} />
+                  <Feather name="x" size={12} color={activeColors.primary} />
                 </TouchableOpacity>
               </View>
             ) : null}
@@ -358,13 +379,13 @@ export default function TechMarketplaceScreen({ navigation }) {
         </View>
       ) : techItems.length === 0 ? (
         <View style={styles.emptyContainer}>
-          <View style={styles.emptyIconCircle}>
-            <Feather name={hasActiveFilters ? "filter" : "cpu"} size={36} color={colors.textTertiary} />
+          <View style={[styles.emptyIconCircle, { backgroundColor: activeColors.surfaceAlt }]}>
+            <Feather name={hasActiveFilters ? "filter" : "cpu"} size={36} color={activeColors.textTertiary} />
           </View>
-          <Text style={styles.emptyTitle}>
+          <Text style={[styles.emptyTitle, { color: activeColors.text }]}>
             {hasActiveFilters ? 'No tech items match your filters' : 'No tech items listed yet'}
           </Text>
-          <Text style={styles.emptyText}>
+          <Text style={[styles.emptyText, { color: activeColors.textSecondary }]}>
             {hasActiveFilters 
               ? 'Try widening your price range, RAM filter, or condition requirements.' 
               : 'Be the first student to resell your laptop, calculator, or accessories!'}
@@ -391,7 +412,7 @@ export default function TechMarketplaceScreen({ navigation }) {
           numColumns={2}
           contentContainerStyle={styles.listContent}
           columnWrapperStyle={styles.gridRow}
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={colors.primary} />}
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={activeColors.primary} />}
           renderItem={({ item, index }) => {
             const condColor = getConditionColor(item.condition);
             const isSaved = savedItemIds.has(item._id);
@@ -400,15 +421,15 @@ export default function TechMarketplaceScreen({ navigation }) {
               <Animated.View entering={FadeInDown.delay(index * 40).springify()}>
                 <TouchableOpacity 
                   activeOpacity={0.88} 
-                  style={styles.gridCard}
+                  style={[styles.gridCard, { backgroundColor: activeColors.card, borderColor: activeColors.border }]}
                   onPress={() => navigation.navigate('TechItemDetail', { id: item._id })}
                 >
                   {/* Photo or Icon Box */}
-                  <View style={styles.imagePlaceholder}>
+                  <View style={[styles.imagePlaceholder, { backgroundColor: activeColors.surfaceAlt }]}>
                     {item.photos && item.photos.length > 0 ? (
                       <Image source={{ uri: item.photos[0] }} style={styles.cardImage} resizeMode="cover" />
                     ) : (
-                      <Feather name="cpu" size={32} color={colors.textTertiary} />
+                      <Feather name="cpu" size={32} color={activeColors.textTertiary} />
                     )}
 
                     {/* Condition Chip overlay */}
@@ -433,8 +454,8 @@ export default function TechMarketplaceScreen({ navigation }) {
 
                   {/* Card Content */}
                   <View style={styles.infoCol}>
-                    <Text style={styles.categoryLabel}>{item.category}</Text>
-                    <Text style={styles.itemName} numberOfLines={2}>{item.name}</Text>
+                    <Text style={[styles.categoryLabel, { color: activeColors.textSecondary }]}>{item.category}</Text>
+                    <Text style={[styles.itemName, { color: activeColors.text }]} numberOfLines={2}>{item.name}</Text>
                     
                     {/* Spec or Bundle Tag */}
                     {renderCardSpecBadge(item)}
@@ -461,21 +482,21 @@ export default function TechMarketplaceScreen({ navigation }) {
       <BottomSheet ref={filterSheetRef} title="Filter Tech Marketplace">
         <ScrollView showsVerticalScrollIndicator={false} style={{ maxHeight: 420 }}>
           {/* Price Range */}
-          <Text style={styles.sheetSectionTitle}>Price Range (PKR)</Text>
+          <Text style={[styles.sheetSectionTitle, { color: activeColors.textSecondary }]}>Price Range (PKR)</Text>
           <View style={styles.priceInputRow}>
             <TextInput
-              style={styles.priceBox}
+              style={[styles.priceBox, { backgroundColor: activeColors.inputBg, borderColor: activeColors.border, color: activeColors.text }]}
               placeholder="Min"
-              placeholderTextColor={colors.textTertiary}
+              placeholderTextColor={activeColors.textTertiary}
               keyboardType="numeric"
               value={minPrice}
               onChangeText={setMinPrice}
             />
-            <Text style={styles.priceDash}>—</Text>
+            <Text style={[styles.priceDash, { color: activeColors.textSecondary }]}>—</Text>
             <TextInput
-              style={styles.priceBox}
+              style={[styles.priceBox, { backgroundColor: activeColors.inputBg, borderColor: activeColors.border, color: activeColors.text }]}
               placeholder="Max"
-              placeholderTextColor={colors.textTertiary}
+              placeholderTextColor={activeColors.textTertiary}
               keyboardType="numeric"
               value={maxPrice}
               onChangeText={setMaxPrice}
@@ -483,15 +504,15 @@ export default function TechMarketplaceScreen({ navigation }) {
           </View>
 
           {/* Condition Filter */}
-          <Text style={styles.sheetSectionTitle}>Condition</Text>
+          <Text style={[styles.sheetSectionTitle, { color: activeColors.textSecondary }]}>Condition</Text>
           <View style={styles.chipRow}>
             {conditions.map(cond => (
               <TouchableOpacity 
                 key={cond} 
-                style={[styles.sheetChip, selectedCondition === cond && styles.sheetChipActive]}
+                style={[styles.sheetChip, { backgroundColor: activeColors.surfaceAlt, borderColor: activeColors.border }, selectedCondition === cond && styles.sheetChipActive]}
                 onPress={() => setSelectedCondition(selectedCondition === cond ? '' : cond)}
               >
-                <Text style={[styles.sheetChipText, selectedCondition === cond && styles.sheetChipTextActive]}>{cond}</Text>
+                <Text style={[styles.sheetChipText, { color: activeColors.textSecondary }, selectedCondition === cond && styles.sheetChipTextActive]}>{cond}</Text>
               </TouchableOpacity>
             ))}
           </View>

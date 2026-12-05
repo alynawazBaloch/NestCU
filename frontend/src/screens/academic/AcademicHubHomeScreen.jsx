@@ -12,11 +12,13 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Feather } from '@expo/vector-icons';
 import { colors, spacing, typography, radii, shadows } from '../../theme';
+import { useTheme } from '../../context/ThemeContext';
 import api from '../../utils/api';
 import { fetchWithCache } from '../../utils/queryCache';
 import ExpandableFAB from '../../components/animated/ExpandableFAB';
 
 export default function AcademicHubHomeScreen({ navigation }) {
+  const { colors: activeColors } = useTheme();
   const [loading, setLoading] = useState(true);
   const [stats, setStats] = useState({ fypCount: 0, codingCount: 0, resourceCount: 0 });
   const [activity, setActivity] = useState([]);
@@ -97,28 +99,28 @@ export default function AcademicHubHomeScreen({ navigation }) {
   ];
 
   return (
-    <SafeAreaView style={styles.container}>
+    <SafeAreaView style={[styles.container, { backgroundColor: activeColors.background }]}>
       {/* Header */}
-      <View style={styles.header}>
+      <View style={[styles.header, { backgroundColor: activeColors.surface, borderBottomColor: activeColors.border }]}>
         <TouchableOpacity 
           onPress={() => navigation.canGoBack() ? navigation.goBack() : navigation.navigate('MainTab')} 
           style={styles.backBtn}
           hitSlop={10}
         >
-          <Feather name="arrow-left" size={24} color={colors.text} />
+          <Feather name="arrow-left" size={24} color={activeColors.text} />
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>Academic Hub</Text>
+        <Text style={[styles.headerTitle, { color: activeColors.text }]}>Academic Hub</Text>
         <View style={{ width: 40 }} />
       </View>
 
       {loading ? (
         <View style={styles.loadingContainer}>
-          <ActivityIndicator size="large" color={colors.primary} />
+          <ActivityIndicator size="large" color={activeColors.primary} />
         </View>
       ) : (
         <ScrollView 
           contentContainerStyle={styles.scrollContent}
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={activeColors.primary} />}
         >
           {/* Staggered Section Cards */}
           <View style={styles.cardsContainer}>
@@ -196,31 +198,31 @@ export default function AcademicHubHomeScreen({ navigation }) {
           </View>
 
           {/* Recent Activity Feed */}
-          <Text style={styles.sectionHeader}>Recent Activity</Text>
+          <Text style={[styles.sectionHeader, { color: activeColors.text }]}>Recent Activity</Text>
           {activity.length === 0 ? (
             <View style={styles.emptyContainer}>
-              <Text style={styles.emptyText}>No recent activity found.</Text>
+              <Text style={[styles.emptyText, { color: activeColors.textSecondary }]}>No recent activity found.</Text>
             </View>
           ) : (
             activity.map((item) => (
               <TouchableOpacity 
                 key={item._id} 
-                style={styles.activityItem} 
+                style={[styles.activityItem, { backgroundColor: activeColors.card, borderColor: activeColors.border }]} 
                 onPress={() => handleActivityPress(item)}
                 activeOpacity={0.7}
               >
-                <View style={styles.activityIconBg}>
+                <View style={[styles.activityIconBg, { backgroundColor: activeColors.surfaceAlt }]}>
                   {renderActivityIcon(item.activityType)}
                 </View>
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.activityTitle} numberOfLines={1}>
+                  <Text style={[styles.activityTitle, { color: activeColors.text }]} numberOfLines={1}>
                     {item.title}
                   </Text>
-                  <Text style={styles.activityMeta}>
+                  <Text style={[styles.activityMeta, { color: activeColors.textSecondary }]}>
                     By {item.author?.name || item.uploader?.name || 'Anonymous'} • {item.activityType.toUpperCase()}
                   </Text>
                 </View>
-                <Feather name="chevron-right" size={16} color={colors.textSecondary} />
+                <Feather name="chevron-right" size={16} color={activeColors.textSecondary} />
               </TouchableOpacity>
             ))
           )}

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useRef, useCallback } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
 import {
   StyleSheet,
@@ -23,8 +23,20 @@ import {
 import Animated, { FadeInRight, FadeInUp, FadeOutDown } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';
 import { colors, typography, spacing, radii } from '../../theme';
-import api from '../../utils/api';
+import { useTheme } from '../../context/ThemeContext';
+import api, { isRequestCanceled, retryOnNetworkError } from '../../utils/api';
 import { fetchWithCache } from '../../utils/queryCache';
+
+const getDistanceKm = (lat1, lon1, lat2, lon2) => {
+  const toRad = (v) => (v * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+};
 import GlassCard from '../../components/glass/GlassCard';
 import FilterChip from '../../components/animated/FilterChip';
 import SkeletonShimmer from '../../components/animated/SkeletonShimmer';
@@ -37,9 +49,11 @@ const CUI_COORDS = { latitude: CAMPUS_DEFAULT_COORDS.latitude, longitude: CAMPUS
 const { height: SCREEN_HEIGHT } = Dimensions.get('window');
 
 export default function HostelListScreen({ navigation }) {
+  const { isDark, colors: activeColors } = useTheme();
   const toastRef = useRef(null);
   const filterSheetRef = useRef(null);
   const mapRef = useRef(null);
+  const abortControllerRef = useRef(null);
 
   const [viewMode, setViewMode] = useState('list'); // 'list' | 'map'
   const [hostels, setHostels] = useState([]);
@@ -48,16 +62,25 @@ export default function HostelListScreen({ navigation }) {
   const [hasLocationPermission, setHasLocationPermission] = useState(false);
   const [userLocation, setUserLocation] = useState(null);
   const [mapRegion, setMapRegion] = useState(CAMPUS_DEFAULT_REGION);
+  const [sortNearest, setSortNearest] = useState(false);
+  const [locatingNearest, setLocatingNearest] = useState(false);
 
   // Selected Pin for Map View Preview
   const [selectedHostelPin, setSelectedHostelPin] = useState(null);
 
-  useEffect(() => {
-    let active = true;
-    (async () => {
+  const handleToggleNearest = async () => {
+    if (sortNearest) {
+      setSortNearest(false);
+      return;
+    }
+    if (userLocation && isValidCoordPair(userLocation.latitude, userLocation.longitude)) {
+      setSortNearest(true);
+      return;
+    }
+    setLocatingNearest(true);
+    try {
       const res = await getSafeCurrentPosition({
         onLastKnownPosition: (lastCoords) => {
-          if (!active) return;
           const next = {
             latitude: lastCoords.latitude,
             longitude: lastCoords.longitude,
@@ -70,24 +93,25 @@ export default function HostelListScreen({ navigation }) {
           mapRef.current?.animateToRegion?.(next, 400);
         },
       });
-      if (!active) return;
       setHasLocationPermission(Boolean(res.granted));
       if (!res.isFallback && isValidCoordPair(res.coords?.latitude, res.coords?.longitude)) {
-        setUserLocation({ latitude: res.coords.latitude, longitude: res.coords.longitude });
-        const next = {
-          latitude: res.coords.latitude,
-          longitude: res.coords.longitude,
-          latitudeDelta: 0.02,
-          longitudeDelta: 0.02,
-        };
+        const coords = { latitude: res.coords.latitude, longitude: res.coords.longitude };
+        setUserLocation(coords);
+        const next = { ...coords, latitudeDelta: 0.02, longitudeDelta: 0.02 };
         setMapRegion(next);
         mapRef.current?.animateToRegion?.(next, 500);
+      } else {
+        setUserLocation(CUI_COORDS);
       }
-    })();
-    return () => {
-      active = false;
-    };
-  }, []);
+      setSortNearest(true);
+    } catch {
+      toastRef.current?.show('Using campus center to sort nearest hostels', 'info');
+      setUserLocation(CUI_COORDS);
+      setSortNearest(true);
+    } finally {
+      setLocatingNearest(false);
+    }
+  };
 
   // Filters & Search
   const [searchQuery, setSearchQuery] = useState('');
@@ -109,6 +133,12 @@ export default function HostelListScreen({ navigation }) {
   ];
 
   const fetchHostels = useCallback(async () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     const amenitiesQuery = selectedAmenities.join(',');
     let url = `/hostels?genderPolicy=${selectedGender}&amenities=${amenitiesQuery}`;
     if (searchQuery.trim()) url += `&search=${encodeURIComponent(searchQuery.trim())}`;
@@ -119,12 +149,16 @@ export default function HostelListScreen({ navigation }) {
       await fetchWithCache(
         `hostels:${url}`,
         async () => {
-          const response = await api.get(url);
+          const response = await retryOnNetworkError(
+            () => api.get(url, { signal: controller.signal }),
+            { retries: 1, delayMs: 800, signal: controller.signal }
+          );
           const data = response.data;
           return Array.isArray(data) ? data : (Array.isArray(data?.hostels) ? data.hostels : []);
         },
         {
           onData: (list, { fromCache }) => {
+            if (controller.signal.aborted) return;
             if (fromCache) hadCache = true;
             setHostels(Array.isArray(list) ? list : []);
             setLoading(false);
@@ -132,18 +166,26 @@ export default function HostelListScreen({ navigation }) {
         }
       );
     } catch (e) {
+      if (isRequestCanceled(e) || controller.signal.aborted) return;
       console.error(e);
       if (!hadCache) {
         toastRef.current?.show('Failed to fetch hostels', 'error');
       }
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+      }
     }
   }, [selectedGender, selectedAmenities, priceMax, searchQuery]);
 
   useFocusEffect(
     useCallback(() => {
       fetchHostels();
+      return () => {
+        if (abortControllerRef.current) {
+          abortControllerRef.current.abort();
+        }
+      };
     }, [fetchHostels])
   );
 
@@ -192,21 +234,34 @@ export default function HostelListScreen({ navigation }) {
     }
   };
 
+  const displayedHostels = sortNearest
+    ? [...hostels].sort((a, b) => {
+        const refCoords = userLocation || CUI_COORDS;
+        const aDist = isValidCoordPair(a.coordinates?.lat, a.coordinates?.lng)
+          ? getDistanceKm(refCoords.latitude, refCoords.longitude, a.coordinates.lat, a.coordinates.lng)
+          : Number.POSITIVE_INFINITY;
+        const bDist = isValidCoordPair(b.coordinates?.lat, b.coordinates?.lng)
+          ? getDistanceKm(refCoords.latitude, refCoords.longitude, b.coordinates.lat, b.coordinates.lng)
+          : Number.POSITIVE_INFINITY;
+        return aDist - bDist;
+      })
+    : hostels;
+
   return (
-    <SafeAreaView style={styles.container}>
+    <SafeAreaView style={[styles.container, { backgroundColor: activeColors.background }]}>
       {/* Top Header */}
-      <View style={styles.header}>
+      <View style={[styles.header, { backgroundColor: activeColors.surface, borderBottomColor: activeColors.border }]}>
         <TouchableOpacity 
           onPress={() => navigation.canGoBack() ? navigation.goBack() : navigation.navigate('MainTab')} 
           style={styles.backBtn}
           hitSlop={10}
         >
-          <Feather name="arrow-left" size={24} color={colors.text} />
+          <Feather name="arrow-left" size={24} color={activeColors.text} />
         </TouchableOpacity>
         
         <View style={styles.headerTitleCol}>
-          <Text style={styles.headerTitle}>Campus Hostels</Text>
-          <Text style={styles.headerSub}>Verified student accommodations</Text>
+          <Text style={[styles.headerTitle, { color: activeColors.text }]}>Campus Hostels</Text>
+          <Text style={[styles.headerSub, { color: activeColors.textSecondary }]}>Verified student accommodations</Text>
         </View>
 
         <View style={styles.headerActions}>
@@ -214,7 +269,7 @@ export default function HostelListScreen({ navigation }) {
             onPress={() => navigation.navigate('MyHostelListings')} 
             style={styles.headerActionBtn}
           >
-            <Feather name="bookmark" size={18} color={colors.primary} />
+            <Feather name="bookmark" size={18} color={activeColors.primary} />
           </TouchableOpacity>
           <TouchableOpacity 
             onPress={() => navigation.navigate('AddHostel')} 
@@ -227,44 +282,49 @@ export default function HostelListScreen({ navigation }) {
       </View>
 
       {/* Search & View Toggle Bar */}
-      <View style={styles.searchBarRow}>
-        <View style={styles.searchBox}>
-          <Feather name="search" size={16} color={colors.textSecondary} style={{ marginRight: spacing.xs }} />
+      <View style={[styles.searchBarRow, { backgroundColor: activeColors.surface }]}>
+        <View style={[styles.searchBox, { backgroundColor: activeColors.inputBg, borderColor: activeColors.border }]}>
+          <Feather name="search" size={16} color={activeColors.textSecondary} style={{ marginRight: spacing.xs }} />
           <AnimatedInput
             placeholder="Search by hostel name or area..."
             value={searchQuery}
             onChangeText={setSearchQuery}
             onSubmitEditing={fetchHostels}
-            style={styles.searchInputCustom}
+            style={[styles.searchInputCustom, { color: activeColors.text }]}
             containerStyle={{ flex: 1, marginBottom: 0 }}
           />
           {searchQuery.length > 0 && (
             <TouchableOpacity onPress={() => { setSearchQuery(''); fetchHostels(); }}>
-              <Feather name="x" size={16} color={colors.textSecondary} />
+              <Feather name="x" size={16} color={activeColors.textSecondary} />
             </TouchableOpacity>
           )}
         </View>
 
         {/* View Mode Toggle: List vs Map */}
-        <View style={styles.viewModeSegment}>
+        <View style={[styles.viewModeSegment, { backgroundColor: activeColors.inputBg, borderColor: activeColors.border }]}>
           <TouchableOpacity 
             style={[styles.segmentBtn, viewMode === 'list' && styles.segmentBtnActive]}
             onPress={() => setViewMode('list')}
           >
-            <Feather name="list" size={16} color={viewMode === 'list' ? '#FFFFFF' : colors.textSecondary} />
+            <Feather name="list" size={16} color={viewMode === 'list' ? '#FFFFFF' : activeColors.textSecondary} />
           </TouchableOpacity>
           <TouchableOpacity 
             style={[styles.segmentBtn, viewMode === 'map' && styles.segmentBtnActive]}
             onPress={() => setViewMode('map')}
           >
-            <Feather name="map-pin" size={16} color={viewMode === 'map' ? '#FFFFFF' : colors.textSecondary} />
+            <Feather name="map-pin" size={16} color={viewMode === 'map' ? '#FFFFFF' : activeColors.textSecondary} />
           </TouchableOpacity>
         </View>
       </View>
 
       {/* Filter Chips Bar */}
-      <View style={styles.filtersRow}>
+      <View style={[styles.filtersRow, { backgroundColor: activeColors.surface, borderBottomColor: activeColors.border }]}>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filtersScroll}>
+          <FilterChip 
+            label={locatingNearest ? 'Locating...' : 'Sort by Nearest'} 
+            selected={sortNearest} 
+            onPress={handleToggleNearest} 
+          />
           <FilterChip 
             label={selectedGender === 'All' ? "Gender: All" : `Gender: ${selectedGender}`} 
             selected={selectedGender !== 'All'} 
@@ -349,31 +409,31 @@ export default function HostelListScreen({ navigation }) {
           </MapErrorBoundary>
 
           {/* Map Legend */}
-          <GlassCard style={styles.mapLegendCard}>
+          <GlassCard style={[styles.mapLegendCard, { backgroundColor: activeColors.card }]}>
             <View style={styles.legendRow}>
               <View style={[styles.legendDot, { backgroundColor: '#3B82F6' }]} />
-              <Text style={styles.legendText}>Male</Text>
+              <Text style={[styles.legendText, { color: activeColors.text }]}>Male</Text>
               <View style={[styles.legendDot, { backgroundColor: '#EC4899', marginLeft: 8 }]} />
-              <Text style={styles.legendText}>Female</Text>
+              <Text style={[styles.legendText, { color: activeColors.text }]}>Female</Text>
               <View style={[styles.legendDot, { backgroundColor: '#8B5CF6', marginLeft: 8 }]} />
-              <Text style={styles.legendText}>Mixed</Text>
+              <Text style={[styles.legendText, { color: activeColors.text }]}>Mixed</Text>
             </View>
           </GlassCard>
 
           {/* Floating Selected Hostel Preview GlassCard */}
           {selectedHostelPin && (
             <Animated.View entering={FadeInUp.springify()} exiting={FadeOutDown} style={styles.pinPreviewContainer}>
-              <GlassCard style={styles.pinPreviewCard}>
+              <GlassCard style={[styles.pinPreviewCard, { backgroundColor: activeColors.card }]}>
                 <TouchableOpacity 
                   style={{ flex: 1, flexDirection: 'row', gap: spacing.md }}
                   activeOpacity={0.9}
                   onPress={() => navigation.navigate('HostelDetail', { id: selectedHostelPin._id })}
                 >
-                  <View style={styles.pinPreviewImage}>
+                  <View style={[styles.pinPreviewImage, { backgroundColor: activeColors.surfaceAlt }]}>
                     {selectedHostelPin.photos && selectedHostelPin.photos.length > 0 ? (
                       <Image source={{ uri: selectedHostelPin.photos[0] }} style={styles.previewImgFull} />
                     ) : (
-                      <Feather name="home" size={28} color={colors.textTertiary} />
+                      <Feather name="home" size={28} color={activeColors.textTertiary} />
                     )}
                     {selectedHostelPin.isCameraUploaded && (
                       <View style={styles.cameraBadgeMini}>
@@ -384,7 +444,7 @@ export default function HostelListScreen({ navigation }) {
 
                   <View style={{ flex: 1, justifyContent: 'center' }}>
                     <View style={styles.previewTitleRow}>
-                      <Text style={styles.previewTitle} numberOfLines={1}>{selectedHostelPin.name}</Text>
+                      <Text style={[styles.previewTitle, { color: activeColors.text }]} numberOfLines={1}>{selectedHostelPin.name}</Text>
                       <View style={[styles.genderBadgeMini, { backgroundColor: getGenderColor(selectedHostelPin.genderPolicy) + '20' }]}>
                         <Text style={[styles.genderBadgeMiniText, { color: getGenderColor(selectedHostelPin.genderPolicy) }]}>
                           {selectedHostelPin.genderPolicy?.toUpperCase()}
@@ -392,14 +452,14 @@ export default function HostelListScreen({ navigation }) {
                       </View>
                     </View>
 
-                    <Text style={styles.previewDistance} numberOfLines={1}>
+                    <Text style={[styles.previewDistance, { color: activeColors.textSecondary }]} numberOfLines={1}>
                       📍 {selectedHostelPin.distanceFromCUI} km from CUI Campus
                     </Text>
 
                     <View style={styles.previewPriceRow}>
-                      <Text style={styles.previewRent}>PKR {selectedHostelPin.pricePerMonth?.toLocaleString()}<Text style={styles.rentSub}>/mo</Text></Text>
+                      <Text style={[styles.previewRent, { color: activeColors.primary }]}>PKR {selectedHostelPin.pricePerMonth?.toLocaleString()}<Text style={[styles.rentSub, { color: activeColors.textSecondary }]}>/mo</Text></Text>
                       <View style={styles.viewBtnPill}>
-                        <Text style={styles.viewBtnPillText}>View Details →</Text>
+                        <Text style={[styles.viewBtnPillText, { color: activeColors.primary }]}>View Details →</Text>
                       </View>
                     </View>
                   </View>
@@ -416,13 +476,13 @@ export default function HostelListScreen({ navigation }) {
             <SkeletonShimmer height={140} style={styles.skeletonCard} />
             <SkeletonShimmer height={140} style={styles.skeletonCard} />
           </View>
-        ) : hostels.length === 0 ? (
+        ) : displayedHostels.length === 0 ? (
           <View style={styles.emptyContainer}>
-            <Feather name="home" size={56} color={colors.textTertiary} />
-            <Text style={styles.emptyTitle}>
+            <Feather name="home" size={56} color={activeColors.textTertiary} />
+            <Text style={[styles.emptyTitle, { color: activeColors.text }]}>
               {hasActiveFilters ? 'No matching hostels found' : 'No approved hostels yet'}
             </Text>
-            <Text style={styles.emptyText}>
+            <Text style={[styles.emptyText, { color: activeColors.textSecondary }]}>
               {hasActiveFilters 
                 ? 'Try clearing or relaxing your gender or amenities filter.' 
                 : 'Be the first to list a verified student hostel in Wah/CUI!'}
@@ -435,10 +495,10 @@ export default function HostelListScreen({ navigation }) {
           </View>
         ) : (
           <FlatList
-            data={hostels}
+            data={displayedHostels}
             keyExtractor={(item) => item._id}
             contentContainerStyle={styles.listContent}
-            refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} />}
+            refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={activeColors.primary} />}
             renderItem={({ item, index }) => {
               const genderCol = getGenderColor(item.genderPolicy);
 
@@ -448,13 +508,13 @@ export default function HostelListScreen({ navigation }) {
                     activeOpacity={0.9} 
                     onPress={() => navigation.navigate('HostelDetail', { id: item._id })}
                   >
-                    <GlassCard style={styles.hostelCard}>
-                      <View style={styles.cardImageContainer}>
+                    <GlassCard style={[styles.hostelCard, { backgroundColor: activeColors.card, borderColor: activeColors.border }]}>
+                      <View style={[styles.cardImageContainer, { backgroundColor: activeColors.surfaceAlt }]}>
                         {item.photos && item.photos.length > 0 ? (
                           <Image source={{ uri: item.photos[0] }} style={styles.cardImg} />
                         ) : (
                           <View style={styles.placeholderImg}>
-                            <Feather name="home" size={36} color={colors.textTertiary} />
+                            <Feather name="home" size={36} color={activeColors.textTertiary} />
                           </View>
                         )}
                         <View style={[styles.genderTag, { backgroundColor: genderCol }]}>
@@ -470,33 +530,33 @@ export default function HostelListScreen({ navigation }) {
 
                       <View style={styles.cardInfo}>
                         <View style={styles.nameRow}>
-                          <Text style={styles.hostelName} numberOfLines={1}>{item.name}</Text>
-                          <Text style={styles.priceText}>
+                          <Text style={[styles.hostelName, { color: activeColors.text }]} numberOfLines={1}>{item.name}</Text>
+                          <Text style={[styles.priceText, { color: activeColors.primary }]}>
                             PKR {item.pricePerMonth?.toLocaleString()}
-                            <Text style={styles.priceSub}>/mo</Text>
+                            <Text style={[styles.priceSub, { color: activeColors.textSecondary }]}>/mo</Text>
                           </Text>
                         </View>
 
-                        <Text style={styles.addressText} numberOfLines={1}>
-                          📍 {item.address} · <Text style={{ color: colors.primary, fontWeight: '600' }}>{item.distanceFromCUI} km</Text> to CUI
+                        <Text style={[styles.addressText, { color: activeColors.textSecondary }]} numberOfLines={1}>
+                          📍 {item.address} · <Text style={{ color: activeColors.primary, fontWeight: '600' }}>{item.distanceFromCUI} km</Text> to CUI
                         </Text>
 
                         {/* Amenities Chips */}
                         <View style={styles.amenitiesRow}>
                           {item.amenities?.slice(0, 3).map((a, i) => (
-                            <View key={i} style={styles.amenityBadge}>
+                            <View key={i} style={[styles.amenityBadge, isDark && { backgroundColor: 'rgba(99, 102, 241, 0.18)' }]}>
                               <Feather name="check" size={10} color={colors.accent} style={{ marginRight: 2 }} />
-                              <Text style={styles.amenityText}>{a}</Text>
+                              <Text style={[styles.amenityText, { color: activeColors.text }]}>{a}</Text>
                             </View>
                           ))}
                           {item.amenities?.length > 3 && (
-                            <Text style={styles.moreAmenitiesText}>+{item.amenities.length - 3} more</Text>
+                            <Text style={[styles.moreAmenitiesText, { color: activeColors.textSecondary }]}>+{item.amenities.length - 3} more</Text>
                           )}
                         </View>
 
                         {/* Owner & Interest metadata */}
-                        <View style={styles.cardFooter}>
-                          <Text style={styles.ownerText}>By {item.owner?.name || 'Verified Owner'}</Text>
+                        <View style={[styles.cardFooter, { borderTopColor: activeColors.border }]}>
+                          <Text style={[styles.ownerText, { color: activeColors.textSecondary }]}>By {item.owner?.name || 'Verified Owner'}</Text>
                           {item.visitRequestsCount > 0 && (
                             <Text style={styles.interestText}>🔥 {item.visitRequestsCount} visit requests</Text>
                           )}
@@ -514,48 +574,66 @@ export default function HostelListScreen({ navigation }) {
       {/* Filter Bottom Sheet */}
       <BottomSheet ref={filterSheetRef} title="Filter Hostels">
         <View style={styles.sheetContent}>
-          <Text style={styles.sheetSectionTitle}>Gender Policy</Text>
+          <Text style={[styles.sheetSectionTitle, { color: activeColors.text }]}>Gender Policy</Text>
           <View style={styles.genderOptionsRow}>
             {['All', 'Male', 'Female', 'Mixed'].map((g) => (
               <TouchableOpacity
                 key={g}
-                style={[styles.genderFilterBtn, selectedGender.toLowerCase() === g.toLowerCase() && styles.genderFilterBtnActive]}
+                style={[
+                  styles.genderFilterBtn,
+                  { backgroundColor: activeColors.surfaceAlt, borderColor: activeColors.border },
+                  selectedGender.toLowerCase() === g.toLowerCase() && styles.genderFilterBtnActive,
+                ]}
                 onPress={() => setSelectedGender(g)}
               >
-                <Text style={[styles.genderFilterText, selectedGender.toLowerCase() === g.toLowerCase() && styles.genderFilterTextActive]}>
+                <Text
+                  style={[
+                    styles.genderFilterText,
+                    { color: activeColors.text },
+                    selectedGender.toLowerCase() === g.toLowerCase() && styles.genderFilterTextActive,
+                  ]}
+                >
                   {g}
                 </Text>
               </TouchableOpacity>
             ))}
           </View>
 
-          <Text style={styles.sheetSectionTitle}>Max Budget (PKR / Month)</Text>
+          <Text style={[styles.sheetSectionTitle, { color: activeColors.text }]}>Max Budget (PKR / Month)</Text>
           <View style={styles.budgetChipsRow}>
             {['10000', '15000', '20000', '25000', '35000'].map((p) => (
               <TouchableOpacity
                 key={p}
-                style={[styles.budgetChip, priceMax === p && styles.budgetChipActive]}
+                style={[
+                  styles.budgetChip,
+                  { backgroundColor: activeColors.surfaceAlt, borderColor: activeColors.border },
+                  priceMax === p && styles.budgetChipActive,
+                ]}
                 onPress={() => setPriceMax(priceMax === p ? '' : p)}
               >
-                <Text style={[styles.budgetChipText, priceMax === p && styles.budgetChipTextActive]}>
+                <Text style={[styles.budgetChipText, { color: activeColors.text }, priceMax === p && styles.budgetChipTextActive]}>
                   ≤ {parseInt(p, 10) / 1000}k
                 </Text>
               </TouchableOpacity>
             ))}
           </View>
 
-          <Text style={styles.sheetSectionTitle}>Required Amenities</Text>
+          <Text style={[styles.sheetSectionTitle, { color: activeColors.text }]}>Required Amenities</Text>
           <View style={styles.amenitiesSelectorGrid}>
             {amenitiesList.map((a) => {
               const isChecked = selectedAmenities.includes(a);
               return (
                 <TouchableOpacity
                   key={a}
-                  style={[styles.amenityFilterChip, isChecked && styles.amenityFilterChipActive]}
+                  style={[
+                    styles.amenityFilterChip,
+                    { backgroundColor: activeColors.surfaceAlt, borderColor: activeColors.border },
+                    isChecked && styles.amenityFilterChipActive,
+                  ]}
                   onPress={() => toggleAmenity(a)}
                 >
-                  <Feather name={isChecked ? "check-square" : "square"} size={14} color={isChecked ? colors.primary : colors.textSecondary} />
-                  <Text style={[styles.amenityFilterText, isChecked && styles.amenityFilterTextActive]}>{a}</Text>
+                  <Feather name={isChecked ? "check-square" : "square"} size={14} color={isChecked ? activeColors.primary : activeColors.textSecondary} />
+                  <Text style={[styles.amenityFilterText, { color: activeColors.text }, isChecked && styles.amenityFilterTextActive]}>{a}</Text>
                 </TouchableOpacity>
               );
             })}

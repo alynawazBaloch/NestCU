@@ -13,15 +13,15 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Feather, Ionicons } from '@expo/vector-icons';
 import { Image as ExpoImage } from 'expo-image';
-import { colors, radii, getTheme } from '../../theme';
-import api, { resolveMediaUrl } from '../../utils/api';
-import { useAuthStore } from '../../store/authStore';
+import { colors, radii } from '../../theme';
+import { useTheme } from '../../context/ThemeContext';
+import api, { resolveMediaUrl, isRequestCanceled, retryOnNetworkError } from '../../utils/api';
+import { invalidateCache } from '../../utils/queryCache';
 import { useSocket } from '../../context/SocketContext';
 
 export default function PeopleDirectoryScreen({ route, navigation }) {
   const initialTab = route?.params?.initialTab || 'find';
-  const { isDark } = useAuthStore();
-  const activeColors = getTheme(isDark).colors;
+  const { isDark, colors: activeColors } = useTheme();
   const { on, off } = useSocket();
 
   const [activeTab, setActiveTab] = useState(initialTab); // 'find' | 'friends' | 'requests'
@@ -34,10 +34,13 @@ export default function PeopleDirectoryScreen({ route, navigation }) {
   const [outgoingRequests, setOutgoingRequests] = useState([]);
   const [loadingSearch, setLoadingSearch] = useState(true);
   const [loadingFriends, setLoadingFriends] = useState(true);
+  const [searchError, setSearchError] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
   const [busyIds, setBusyIds] = useState({});
   const [failedAvatars, setFailedAvatars] = useState({});
   const debounceRef = useRef(null);
+  const searchAbortRef = useRef(null);
+  const overviewAbortRef = useRef(null);
 
   const setBusy = (key, val) => {
     setBusyIds((prev) => ({ ...prev, [key]: val }));
@@ -45,9 +48,20 @@ export default function PeopleDirectoryScreen({ route, navigation }) {
 
   const fetchSearch = useCallback(async (queryText = '') => {
     const trimmed = queryText.trim();
+    if (searchAbortRef.current) {
+      searchAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    searchAbortRef.current = controller;
+
     if (!trimmed) setLoadingSearch(true);
+    setSearchError(null);
     try {
-      const res = await api.get(`/friends/search?q=${encodeURIComponent(trimmed)}&limit=200`);
+      const res = await retryOnNetworkError(
+        () => api.get(`/friends/search?q=${encodeURIComponent(trimmed)}&limit=200`, { signal: controller.signal }),
+        { retries: 1, delayMs: 800, signal: controller.signal }
+      );
+      if (controller.signal.aborted) return;
       const list = Array.isArray(res.data?.users) ? res.data.users : [];
       setSearchResults(list);
       if (!trimmed) {
@@ -55,30 +69,51 @@ export default function PeopleDirectoryScreen({ route, navigation }) {
         setTotalStudents(typeof res.data?.total === 'number' ? res.data.total : list.length);
       }
     } catch (err) {
+      if (isRequestCanceled(err) || controller.signal.aborted) return;
       console.warn('Directory search error:', err?.message || err);
+      setSearchError(err?.response?.data?.error || 'Could not load students directory.');
     } finally {
-      setLoadingSearch(false);
-      setRefreshing(false);
+      if (!controller.signal.aborted) {
+        setLoadingSearch(false);
+        setRefreshing(false);
+      }
     }
   }, []);
 
   const fetchOverview = useCallback(async () => {
+    if (overviewAbortRef.current) {
+      overviewAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    overviewAbortRef.current = controller;
     try {
-      const res = await api.get('/friends');
+      const res = await retryOnNetworkError(
+        () => api.get('/friends', { signal: controller.signal }),
+        { retries: 1, delayMs: 800, signal: controller.signal }
+      );
+      if (controller.signal.aborted) return;
       setFriends(Array.isArray(res.data?.friends) ? res.data.friends : []);
       setIncomingRequests(Array.isArray(res.data?.incomingRequests) ? res.data.incomingRequests : []);
       setOutgoingRequests(Array.isArray(res.data?.outgoingRequests) ? res.data.outgoingRequests : []);
     } catch (err) {
+      if (isRequestCanceled(err) || controller.signal.aborted) return;
       console.warn('Friends overview error:', err?.message || err);
     } finally {
-      setLoadingFriends(false);
-      setRefreshing(false);
+      if (!controller.signal.aborted) {
+        setLoadingFriends(false);
+        setRefreshing(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     fetchSearch('');
     fetchOverview();
+    return () => {
+      if (searchAbortRef.current) searchAbortRef.current.abort();
+      if (overviewAbortRef.current) overviewAbortRef.current.abort();
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+    };
   }, [fetchSearch, fetchOverview]);
 
   useEffect(() => {
@@ -135,6 +170,8 @@ export default function PeopleDirectoryScreen({ route, navigation }) {
         );
       setSearchResults(updatePeerRow);
       setAllUsers(updatePeerRow);
+      invalidateCache('friends:overview');
+      invalidateCache('profile:me');
       fetchOverview();
     } catch (err) {
       Alert.alert('Error', err.response?.data?.error || 'Could not send friend request.');
@@ -155,6 +192,8 @@ export default function PeopleDirectoryScreen({ route, navigation }) {
       setSearchResults(clearReqRow);
       setAllUsers(clearReqRow);
       setOutgoingRequests((prev) => prev.filter((r) => String(r._id) !== String(requestId)));
+      invalidateCache('friends:overview');
+      invalidateCache('profile:me');
     } catch (err) {
       Alert.alert('Error', err.response?.data?.error || 'Could not cancel request.');
     } finally {
@@ -167,6 +206,9 @@ export default function PeopleDirectoryScreen({ route, navigation }) {
     setBusy(peerId || requestId, true);
     try {
       await api.post(`/friends/accept/${requestId}`);
+      invalidateCache('friends:overview');
+      invalidateCache('profile:me');
+      invalidateCache('conversations:list');
       await Promise.all([fetchOverview(), fetchSearch(search)]);
     } catch (err) {
       Alert.alert('Error', err.response?.data?.error || 'Could not accept friend request.');
@@ -187,6 +229,8 @@ export default function PeopleDirectoryScreen({ route, navigation }) {
         );
       setSearchResults(clearReqRow);
       setAllUsers(clearReqRow);
+      invalidateCache('friends:overview');
+      invalidateCache('profile:me');
     } catch (err) {
       Alert.alert('Error', err.response?.data?.error || 'Could not decline friend request.');
     } finally {
@@ -213,6 +257,8 @@ export default function PeopleDirectoryScreen({ route, navigation }) {
                   u._id === peer._id ? { ...u, friendshipStatus: 'none', requestId: null } : u
                 )
               );
+              invalidateCache('friends:overview');
+              invalidateCache('profile:me');
             } catch (err) {
               Alert.alert('Error', err.response?.data?.error || 'Failed to remove friend.');
             } finally {
@@ -246,9 +292,9 @@ export default function PeopleDirectoryScreen({ route, navigation }) {
     }
   };
 
-  const pageBg = isDark ? activeColors.background : '#F8FAFC';
-  const cardBg = isDark ? activeColors.surfaceAlt : '#FFFFFF';
-  const cardBorder = isDark ? activeColors.border : '#E2E8F0';
+  const pageBg = activeColors.background;
+  const cardBg = activeColors.card;
+  const cardBorder = activeColors.border;
 
   const renderPeerCard = (peer, overrideActions = null) => {
     const avatarUri = !failedAvatars[peer._id] ? resolveMediaUrl(peer.avatarUrl) : null;
@@ -262,7 +308,7 @@ export default function PeopleDirectoryScreen({ route, navigation }) {
           activeOpacity={0.8}
           onPress={() => navigation.navigate('UserProfile', { id: peer._id, initialUser: peer })}
         >
-          <View style={styles.avatarWrap}>
+          <View style={[styles.avatarWrap, { backgroundColor: isDark ? 'rgba(37, 99, 235, 0.22)' : '#DBEAFE' }]}>
             {avatarUri ? (
               <ExpoImage
                 source={{ uri: avatarUri }}
@@ -271,7 +317,9 @@ export default function PeopleDirectoryScreen({ route, navigation }) {
                 onError={() => setFailedAvatars((p) => ({ ...p, [peer._id]: true }))}
               />
             ) : (
-              <Text style={styles.avatarLetter}>{(peer.name || 'S').charAt(0).toUpperCase()}</Text>
+              <Text style={[styles.avatarLetter, { color: isDark ? '#60A5FA' : '#1D4ED8' }]}>
+                {(peer.name || 'S').charAt(0).toUpperCase()}
+              </Text>
             )}
           </View>
 
@@ -281,8 +329,8 @@ export default function PeopleDirectoryScreen({ route, navigation }) {
                 {peer.name}
               </Text>
               {peer.rollNumber ? (
-                <View style={styles.rollBadge}>
-                  <Text style={styles.rollBadgeText}>{peer.rollNumber}</Text>
+                <View style={[styles.rollBadge, { backgroundColor: isDark ? 'rgba(37, 99, 235, 0.2)' : '#EFF6FF', borderColor: isDark ? 'rgba(59, 130, 246, 0.4)' : '#BFDBFE' }]}>
+                  <Text style={[styles.rollBadgeText, { color: isDark ? '#93C5FD' : '#1D4ED8' }]}>{peer.rollNumber}</Text>
                 </View>
               ) : null}
             </View>
@@ -297,20 +345,20 @@ export default function PeopleDirectoryScreen({ route, navigation }) {
             <>
               {peer.friendshipStatus === 'friends' ? (
                 <TouchableOpacity
-                  style={styles.friendsBadgeBtn}
+                  style={[styles.friendsBadgeBtn, { backgroundColor: isDark ? 'rgba(16, 185, 129, 0.18)' : '#ECFDF5', borderColor: isDark ? 'rgba(16, 185, 129, 0.38)' : '#A7F3D0' }]}
                   onPress={() => handleUnfriend(peer)}
                   disabled={isBusy}
                 >
-                  <Feather name="check" size={13} color="#059669" />
-                  <Text style={styles.friendsBadgeText}>Friends</Text>
+                  <Feather name="check" size={13} color={isDark ? '#34D399' : '#059669'} />
+                  <Text style={[styles.friendsBadgeText, { color: isDark ? '#34D399' : '#059669' }]}>Friends</Text>
                 </TouchableOpacity>
               ) : peer.friendshipStatus === 'outgoing_pending' ? (
                 <TouchableOpacity
-                  style={styles.pendingBtn}
+                  style={[styles.pendingBtn, { backgroundColor: activeColors.surfaceAlt, borderColor: cardBorder }]}
                   onPress={() => handleCancelRequest(peer._id, peer.requestId)}
                   disabled={isBusy}
                 >
-                  <Text style={styles.pendingBtnText}>Requested ×</Text>
+                  <Text style={[styles.pendingBtnText, { color: activeColors.textSecondary }]}>Requested ×</Text>
                 </TouchableOpacity>
               ) : peer.friendshipStatus === 'incoming_pending' ? (
                 <View style={{ flexDirection: 'row', gap: 6, flex: 1 }}>
@@ -322,11 +370,11 @@ export default function PeopleDirectoryScreen({ route, navigation }) {
                     <Text style={styles.acceptBtnText}>Accept</Text>
                   </TouchableOpacity>
                   <TouchableOpacity
-                    style={styles.declineBtn}
+                    style={[styles.declineBtn, { backgroundColor: activeColors.surfaceAlt }]}
                     onPress={() => handleDeclineRequest(peer._id, peer.requestId)}
                     disabled={isBusy}
                   >
-                    <Text style={styles.declineBtnText}>Decline</Text>
+                    <Text style={[styles.declineBtnText, { color: activeColors.textSecondary }]}>Decline</Text>
                   </TouchableOpacity>
                 </View>
               ) : (
@@ -347,16 +395,16 @@ export default function PeopleDirectoryScreen({ route, navigation }) {
               )}
 
               <TouchableOpacity
-                style={[styles.messagePillBtn, { borderColor: cardBorder }]}
+                style={[styles.messagePillBtn, { borderColor: cardBorder, backgroundColor: activeColors.surfaceAlt }]}
                 onPress={() => handleMessagePeer(peer)}
                 disabled={isMsgBusy}
               >
                 {isMsgBusy ? (
-                  <ActivityIndicator size="small" color={colors.primary} />
+                  <ActivityIndicator size="small" color={activeColors.primary} />
                 ) : (
                   <>
-                    <Ionicons name="chatbubble-ellipses-outline" size={15} color={colors.primary} />
-                    <Text style={styles.messagePillText}>Message</Text>
+                    <Ionicons name="chatbubble-ellipses-outline" size={15} color={activeColors.primary} />
+                    <Text style={[styles.messagePillText, { color: activeColors.primary }]}>Message</Text>
                   </>
                 )}
               </TouchableOpacity>
@@ -401,11 +449,11 @@ export default function PeopleDirectoryScreen({ route, navigation }) {
                   <Text style={styles.acceptBtnText}>Accept</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
-                  style={[styles.declineBtn, { flex: 1 }]}
+                  style={[styles.declineBtn, { flex: 1, backgroundColor: activeColors.surfaceAlt }]}
                   onPress={() => handleDeclineRequest(peer._id, item.req._id)}
                   disabled={Boolean(busyIds[peer._id] || busyIds[item.req._id])}
                 >
-                  <Text style={styles.declineBtnText}>Decline</Text>
+                  <Text style={[styles.declineBtnText, { color: activeColors.textSecondary }]}>Decline</Text>
                 </TouchableOpacity>
               </>
             );
@@ -414,18 +462,18 @@ export default function PeopleDirectoryScreen({ route, navigation }) {
             peer,
             <>
               <TouchableOpacity
-                style={[styles.pendingBtn, { flex: 1 }]}
+                style={[styles.pendingBtn, { flex: 1, backgroundColor: activeColors.surfaceAlt, borderColor: cardBorder }]}
                 onPress={() => handleCancelRequest(peer._id, item.req._id)}
                 disabled={Boolean(busyIds[peer._id] || busyIds[item.req._id])}
               >
-                <Text style={styles.pendingBtnText}>Cancel Sent Request</Text>
+                <Text style={[styles.pendingBtnText, { color: activeColors.textSecondary }]}>Cancel Sent Request</Text>
               </TouchableOpacity>
               <TouchableOpacity
-                style={[styles.messagePillBtn, { borderColor: cardBorder }]}
+                style={[styles.messagePillBtn, { borderColor: cardBorder, backgroundColor: activeColors.surfaceAlt }]}
                 onPress={() => handleMessagePeer(peer)}
               >
-                <Ionicons name="chatbubble-ellipses-outline" size={15} color={colors.primary} />
-                <Text style={styles.messagePillText}>Message</Text>
+                <Ionicons name="chatbubble-ellipses-outline" size={15} color={activeColors.primary} />
+                <Text style={[styles.messagePillText, { color: activeColors.primary }]}>Message</Text>
               </TouchableOpacity>
             </>
           );
@@ -499,10 +547,14 @@ export default function PeopleDirectoryScreen({ route, navigation }) {
           return (
             <TouchableOpacity
               key={tab.key}
-              style={[styles.tabPill, isSelected && styles.tabPillActive]}
+              style={[
+                styles.tabPill,
+                { backgroundColor: activeColors.surfaceAlt },
+                isSelected && { backgroundColor: isDark ? activeColors.primary : '#181A1F' },
+              ]}
               onPress={() => setActiveTab(tab.key)}
             >
-              <Text style={[styles.tabText, isSelected && styles.tabTextActive]}>{tab.label}</Text>
+              <Text style={[styles.tabText, { color: activeColors.textSecondary }, isSelected && styles.tabTextActive]}>{tab.label}</Text>
               {tab.badge > 0 && !isSelected ? <View style={styles.tabDot} /> : null}
             </TouchableOpacity>
           );
@@ -512,7 +564,20 @@ export default function PeopleDirectoryScreen({ route, navigation }) {
       {activeTab === 'find' ? (
         loadingSearch && searchResults.length === 0 ? (
           <View style={styles.centerLoader}>
-            <ActivityIndicator size="large" color={colors.primary} />
+            <ActivityIndicator size="large" color={activeColors.primary} />
+          </View>
+        ) : searchError && searchResults.length === 0 ? (
+          <View style={styles.emptyBox}>
+            <Feather name="wifi-off" size={44} color={activeColors.textSecondary} />
+            <Text style={[styles.emptyTitle, { color: activeColors.text }]}>Could not load directory</Text>
+            <Text style={[styles.emptySub, { color: activeColors.textSecondary }]}>{searchError}</Text>
+            <TouchableOpacity
+              style={[styles.addFriendBtn, { flex: 0, paddingHorizontal: 22, marginTop: 14 }]}
+              onPress={() => fetchSearch(search)}
+            >
+              <Feather name="refresh-cw" size={14} color="#FFFFFF" />
+              <Text style={styles.addFriendBtnText}>Retry</Text>
+            </TouchableOpacity>
           </View>
         ) : (
           <FlatList
@@ -520,7 +585,7 @@ export default function PeopleDirectoryScreen({ route, navigation }) {
             keyExtractor={(item) => item._id}
             renderItem={({ item }) => renderPeerCard(item)}
             contentContainerStyle={styles.listContent}
-            refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} />}
+            refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={activeColors.primary} />}
             ListHeaderComponent={
               <Text style={[styles.sectionHeader, { color: activeColors.text }]}>
                 {search.trim()
@@ -530,7 +595,7 @@ export default function PeopleDirectoryScreen({ route, navigation }) {
             }
             ListEmptyComponent={
               <View style={styles.emptyBox}>
-                <Feather name="users" size={44} color={colors.textTertiary} />
+                <Feather name="users" size={44} color={activeColors.textTertiary} />
                 <Text style={[styles.emptyTitle, { color: activeColors.text }]}>No Students Found</Text>
                 <Text style={[styles.emptySub, { color: activeColors.textSecondary }]}>
                   Try searching another Roll Number (e.g. FA23-BCS-029) or student name.
@@ -542,7 +607,7 @@ export default function PeopleDirectoryScreen({ route, navigation }) {
       ) : activeTab === 'friends' ? (
         loadingFriends && friends.length === 0 ? (
           <View style={styles.centerLoader}>
-            <ActivityIndicator size="large" color={colors.primary} />
+            <ActivityIndicator size="large" color={activeColors.primary} />
           </View>
         ) : (
           <FlatList
@@ -550,7 +615,7 @@ export default function PeopleDirectoryScreen({ route, navigation }) {
             keyExtractor={(item) => item._id}
             renderItem={({ item }) => renderPeerCard(item)}
             contentContainerStyle={styles.listContent}
-            refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} />}
+            refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={activeColors.primary} />}
             ListEmptyComponent={
               <View style={styles.emptyBox}>
                 <Ionicons name="people-outline" size={44} color={colors.textTertiary} />

@@ -15,7 +15,8 @@ import Animated, { FadeInRight } from 'react-native-reanimated';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Feather } from '@expo/vector-icons';
 import { colors, typography, spacing, radii, shadows } from '../../theme';
-import api from '../../utils/api';
+import { useTheme } from '../../context/ThemeContext';
+import api, { isRequestCanceled, retryOnNetworkError } from '../../utils/api';
 import { fetchWithCache } from '../../utils/queryCache';
 import { useAuthStore } from '../../store/authStore';
 import FilterChip from '../../components/animated/FilterChip';
@@ -44,8 +45,10 @@ const DEFAULT_FREQUENT_ROUTES = [
 ];
 
 export default function RidesHomeScreen({ navigation }) {
+  const { isDark, colors: activeColors } = useTheme();
   const toastRef = useRef(null);
   const mapRef = useRef(null);
+  const abortControllerRef = useRef(null);
   const { user } = useAuthStore();
   
   const [activeTab, setActiveTab] = useState('Find'); // 'Find' | 'Offer'
@@ -146,6 +149,12 @@ export default function RidesHomeScreen({ navigation }) {
   };
 
   const fetchRides = useCallback(async () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     const params = [];
     if (fromQuery) params.push(`from=${encodeURIComponent(fromQuery)}`);
     if (toQuery) params.push(`to=${encodeURIComponent(toQuery)}`);
@@ -159,12 +168,16 @@ export default function RidesHomeScreen({ navigation }) {
       await fetchWithCache(
         cacheKey,
         async () => {
-          const response = await api.get(url);
+          const response = await retryOnNetworkError(
+            () => api.get(url, { signal: controller.signal }),
+            { retries: 1, delayMs: 800, signal: controller.signal }
+          );
           const data = response.data;
           return Array.isArray(data) ? data : (Array.isArray(data?.rides) ? data.rides : []);
         },
         {
           onData: (list, { fromCache }) => {
+            if (controller.signal.aborted) return;
             if (fromCache) hadCache = true;
             setRides(Array.isArray(list) ? list : []);
             setLoading(false);
@@ -172,18 +185,26 @@ export default function RidesHomeScreen({ navigation }) {
         }
       );
     } catch (e) {
+      if (isRequestCanceled(e) || controller.signal.aborted) return;
       console.error(e);
       if (!hadCache) {
         toastRef.current?.show('Failed to fetch rides', 'error');
       }
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+      }
     }
   }, [fromQuery, toQuery, minSeats, sameGenderFilter]);
 
   useFocusEffect(
     useCallback(() => {
       fetchRides();
+      return () => {
+        if (abortControllerRef.current) {
+          abortControllerRef.current.abort();
+        }
+      };
     }, [fetchRides])
   );
 
@@ -308,46 +329,46 @@ export default function RidesHomeScreen({ navigation }) {
   };
 
   return (
-    <SafeAreaView style={styles.container}>
+    <SafeAreaView style={[styles.container, { backgroundColor: activeColors.background }]}>
       {/* Header */}
-      <View style={styles.header}>
+      <View style={[styles.header, { backgroundColor: activeColors.surface, borderBottomColor: activeColors.border }]}>
         <TouchableOpacity 
           onPress={() => navigation.canGoBack() ? navigation.goBack() : navigation.navigate('MainTab')} 
           style={styles.backBtn}
           hitSlop={10}
         >
-          <Feather name="arrow-left" size={24} color={colors.text} />
+          <Feather name="arrow-left" size={24} color={activeColors.text} />
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>Ride Sharing</Text>
+        <Text style={[styles.headerTitle, { color: activeColors.text }]}>Ride Sharing</Text>
         <TouchableOpacity onPress={() => navigation.navigate('MyRides')} style={styles.myRidesBtn}>
-          <Feather name="calendar" size={18} color={colors.primary} />
-          <Text style={styles.myRidesBtnText}>My Rides</Text>
+          <Feather name="calendar" size={18} color={activeColors.primary} />
+          <Text style={[styles.myRidesBtnText, { color: activeColors.primary }]}>My Rides</Text>
         </TouchableOpacity>
       </View>
 
       {/* Tabs & View Mode Toggle */}
-      <View style={styles.topControlRow}>
+      <View style={[styles.topControlRow, { backgroundColor: activeColors.surface, borderBottomColor: activeColors.border }]}>
         <View style={styles.tabContainer}>
           <TouchableOpacity 
             style={[styles.tab, activeTab === 'Find' && styles.tabActive]}
             onPress={() => setActiveTab('Find')}
           >
-            <Text style={[styles.tabText, activeTab === 'Find' && styles.tabTextActive]}>Find a Ride</Text>
+            <Text style={[styles.tabText, { color: activeColors.textSecondary }, activeTab === 'Find' && styles.tabTextActive]}>Find a Ride</Text>
           </TouchableOpacity>
           <TouchableOpacity 
             style={[styles.tab, activeTab === 'Offer' && styles.tabActive]}
             onPress={() => setActiveTab('Offer')}
           >
-            <Text style={[styles.tabText, activeTab === 'Offer' && styles.tabTextActive]}>Offer a Ride</Text>
+            <Text style={[styles.tabText, { color: activeColors.textSecondary }, activeTab === 'Offer' && styles.tabTextActive]}>Offer a Ride</Text>
           </TouchableOpacity>
         </View>
 
         {activeTab === 'Find' ? (
           <TouchableOpacity 
-            style={styles.viewToggleBtn}
+            style={[styles.viewToggleBtn, { borderLeftColor: activeColors.border }]}
             onPress={() => setViewMode(viewMode === 'list' ? 'map' : 'list')}
           >
-            <Feather name={viewMode === 'list' ? 'map' : 'list'} size={18} color={colors.primary} />
+            <Feather name={viewMode === 'list' ? 'map' : 'list'} size={18} color={activeColors.primary} />
           </TouchableOpacity>
         ) : null}
       </View>
@@ -356,18 +377,18 @@ export default function RidesHomeScreen({ navigation }) {
         <View style={{ flex: 1 }}>
           {/* Frequent Routes Quick Chips */}
           {frequentRoutes.length > 0 && (
-            <View style={styles.frequentRoutesBar}>
+            <View style={[styles.frequentRoutesBar, { backgroundColor: activeColors.surfaceAlt, borderBottomColor: activeColors.border }]}>
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.frequentScroll}>
-                <Text style={styles.frequentLabel}>Frequent:</Text>
+                <Text style={[styles.frequentLabel, { color: activeColors.textSecondary }]}>Frequent:</Text>
                 {frequentRoutes.map((fr, idx) => (
                   <TouchableOpacity
                     key={idx}
-                    style={styles.frequentChip}
+                    style={[styles.frequentChip, { backgroundColor: activeColors.card, borderColor: activeColors.border }]}
                     onPress={() => applyFrequentRoute(fr)}
                     activeOpacity={0.8}
                   >
-                    <Feather name="repeat" size={11} color={colors.primary} style={{ marginRight: 4 }} />
-                    <Text style={styles.frequentChipText} numberOfLines={1}>{fr.label}</Text>
+                    <Feather name="repeat" size={11} color={activeColors.primary} style={{ marginRight: 4 }} />
+                    <Text style={[styles.frequentChipText, { color: activeColors.primary }]} numberOfLines={1}>{fr.label}</Text>
                   </TouchableOpacity>
                 ))}
               </ScrollView>
@@ -375,7 +396,7 @@ export default function RidesHomeScreen({ navigation }) {
           )}
 
           {/* Filters Row */}
-          <View style={styles.filtersRow}>
+          <View style={[styles.filtersRow, { backgroundColor: activeColors.surface, borderBottomColor: activeColors.border }]}>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filtersScroll}>
               <FilterChip 
                 label={fromQuery ? `From: ${fromQuery.slice(0, 15)}...` : "Departure Point"} 
@@ -492,26 +513,26 @@ export default function RidesHomeScreen({ navigation }) {
               </MapErrorBoundary>
 
               {/* Map Status Badge */}
-              <View style={styles.mapStatusBadge} pointerEvents="none">
-                <Feather name="map-pin" size={13} color={colors.primary} />
-                <Text style={styles.mapStatusText}>
+              <View style={[styles.mapStatusBadge, { backgroundColor: activeColors.card, borderColor: activeColors.border }]} pointerEvents="none">
+                <Feather name="map-pin" size={13} color={activeColors.primary} />
+                <Text style={[styles.mapStatusText, { color: activeColors.text }]}>
                   {rides.length === 0 ? 'No active rides on map' : `${rides.length} active ${rides.length === 1 ? 'ride' : 'rides'} · Tap a pin`}
                 </Text>
               </View>
 
               {/* Floating Ride Preview Card when marker tapped */}
               {selectedRidePreview && (
-                <GlassCard style={styles.previewCard}>
+                <GlassCard style={[styles.previewCard, { backgroundColor: activeColors.card }]}>
                   <View style={styles.previewDriverRow}>
                     <View style={styles.avatarPlaceholder}>
                       <Text style={styles.avatarLetter}>{selectedRidePreview.driver?.name?.charAt(0)}</Text>
                     </View>
                     <View style={{ flex: 1 }}>
-                      <Text style={styles.driverName}>{selectedRidePreview.driver?.name}</Text>
-                      <Text style={styles.driverDept}>{selectedRidePreview.driver?.department || 'Student'}</Text>
+                      <Text style={[styles.driverName, { color: activeColors.text }]}>{selectedRidePreview.driver?.name}</Text>
+                      <Text style={[styles.driverDept, { color: activeColors.textSecondary }]}>{selectedRidePreview.driver?.department || 'Student'}</Text>
                     </View>
                     <TouchableOpacity onPress={() => setSelectedRidePreview(null)}>
-                      <Feather name="x" size={20} color={colors.textSecondary} />
+                      <Feather name="x" size={20} color={activeColors.textSecondary} />
                     </TouchableOpacity>
                   </View>
 
@@ -538,15 +559,15 @@ export default function RidesHomeScreen({ navigation }) {
               keyExtractor={(item) => item._id}
               contentContainerStyle={[styles.listContent, rides.length === 0 && { flex: 1, justifyContent: 'center' }]}
               refreshControl={
-                <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={colors.primary} />
+                <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={activeColors.primary} />
               }
               ListEmptyComponent={
                 <View style={styles.emptyContainer}>
-                  <Feather name={hasActiveFilters || sameGenderFilter ? "filter" : "navigation"} size={48} color={colors.textTertiary} />
-                  <Text style={styles.emptyTitle}>
+                  <Feather name={hasActiveFilters || sameGenderFilter ? "filter" : "navigation"} size={48} color={activeColors.textTertiary} />
+                  <Text style={[styles.emptyTitle, { color: activeColors.text }]}>
                     {hasActiveFilters || sameGenderFilter ? "No Matching Rides Found" : "No Rides Available Yet"}
                   </Text>
-                  <Text style={styles.emptySubtitle}>
+                  <Text style={[styles.emptySubtitle, { color: activeColors.textSecondary }]}>
                     {hasActiveFilters || sameGenderFilter
                       ? "No active rides match your current filters. Try changing or clearing filters."
                       : "No campus rides currently posted for this schedule. Be the first to offer a ride!"}
@@ -581,15 +602,15 @@ export default function RidesHomeScreen({ navigation }) {
                       activeOpacity={0.9} 
                       onPress={() => navigation.navigate('RideDetail', { id: item._id })}
                     >
-                      <GlassCard style={styles.rideCard}>
+                      <GlassCard style={[styles.rideCard, { backgroundColor: activeColors.card, borderColor: activeColors.border }]}>
                         {/* Driver & Tags Header */}
                         <View style={styles.driverInfo}>
-                          <View style={styles.avatarPlaceholder}>
+                          <View style={[styles.avatarPlaceholder, isDark && { backgroundColor: 'rgba(37, 99, 235, 0.22)' }]}>
                             <Text style={styles.avatarLetter}>{item.driver?.name?.charAt(0)}</Text>
                           </View>
                           <View style={{ flex: 1 }}>
                             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                              <Text style={styles.driverName}>{item.driver?.name}</Text>
+                              <Text style={[styles.driverName, { color: activeColors.text }]}>{item.driver?.name}</Text>
                               {item.recurringType && item.recurringType !== 'none' && (
                                 <View style={styles.recurringBadge}>
                                   <Text style={styles.recurringBadgeText}>🔁 Recurring</Text>
@@ -601,7 +622,7 @@ export default function RidesHomeScreen({ navigation }) {
                                 </View>
                               )}
                             </View>
-                            <Text style={styles.driverDept}>
+                            <Text style={[styles.driverDept, { color: activeColors.textSecondary }]}>
                               {item.driver?.department || 'Student'} • ⭐ {item.driver?.communityRating || '5.0'}
                               {item.vehicleModel ? ` • 🚗 ${item.vehicleModel}` : ''}
                             </Text>
@@ -622,8 +643,8 @@ export default function RidesHomeScreen({ navigation }) {
                         {/* Date & Segmented Seat Indicator Footer */}
                         <View style={styles.cardFooter}>
                           <View style={styles.footerInfoItem}>
-                            <Feather name="clock" size={13} color={colors.textSecondary} />
-                            <Text style={styles.footerInfoText}>
+                            <Feather name="clock" size={13} color={activeColors.textSecondary} />
+                            <Text style={[styles.footerInfoText, { color: activeColors.textSecondary }]}>
                               {formatRelativeRideDate(item.date, item.time)}
                             </Text>
                           </View>
@@ -653,9 +674,9 @@ export default function RidesHomeScreen({ navigation }) {
         </View>
       ) : (
         <View style={styles.offerContainer}>
-          <Feather name="plus-circle" size={64} color={colors.primary} style={{ marginBottom: spacing.base }} />
-          <Text style={styles.offerTitle}>Offer a Ride</Text>
-          <Text style={styles.offerText}>Help your fellow CUI students travel safely and share vehicle petrol costs!</Text>
+          <Feather name="plus-circle" size={64} color={activeColors.primary} style={{ marginBottom: spacing.base }} />
+          <Text style={[styles.offerTitle, { color: activeColors.text }]}>Offer a Ride</Text>
+          <Text style={[styles.offerText, { color: activeColors.textSecondary }]}>Help your fellow CUI students travel safely and share vehicle petrol costs!</Text>
           <AnimatedButton 
             title="Create Ride Offer" 
             onPress={() => navigation.navigate('PostRide')}

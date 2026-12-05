@@ -13,6 +13,7 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import Animated, { FadeInDown } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';
 import { colors, typography, spacing, radii, shadows } from '../../theme';
+import { useTheme } from '../../context/ThemeContext';
 import AnimatedInput from '../../components/animated/AnimatedInput';
 import AnimatedButton from '../../components/animated/AnimatedButton';
 import BottomSheet from '../../components/animated/BottomSheet';
@@ -27,6 +28,7 @@ const campusEmailRegex = /^(fa|sp)\d{2}-[a-z]{2,5}-\d{3}@cuiatk\.edu\.pk$/i;
 
 export default function RegisterScreen({ navigation }) {
   const insets = useSafeAreaInsets();
+  const { isDark, colors: activeColors } = useTheme();
   const { setPendingEmail } = useAuthStore();
   const toastRef = useRef(null);
   const deptSheetRef = useRef(null);
@@ -210,11 +212,11 @@ export default function RegisterScreen({ navigation }) {
   const years = ['1st Year', '2nd Year', '3rd Year', '4th Year'];
 
   return (
-    <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
+    <SafeAreaView style={[styles.container, { backgroundColor: activeColors.background }]} edges={['top', 'bottom']}>
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         keyboardVerticalOffset={Platform.OS === 'ios' ? 40 : 0}
-        style={styles.container}
+        style={[styles.container, { backgroundColor: activeColors.background }]}
       >
         <ScrollView
           contentContainerStyle={[
@@ -224,36 +226,36 @@ export default function RegisterScreen({ navigation }) {
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
-        <Animated.View entering={FadeInDown.springify()} style={styles.formContainer}>
+        <Animated.View entering={FadeInDown.springify()} style={[styles.formContainer, { backgroundColor: activeColors.card, borderWidth: 1, borderColor: activeColors.border }]}>
           {/* Logo */}
           <View style={styles.logoContainer}>
             <Svg width={50} height={50} viewBox="0 0 100 100" fill="none">
               <Path 
                 d="M15 45 C 15 20, 85 20, 85 45 C 85 75, 55 90, 50 90 C 45 90, 15 75, 15 45 Z" 
-                stroke={colors.primary} 
+                stroke={activeColors.primary} 
                 strokeWidth="8" 
                 strokeLinejoin="round"
               />
-              <Circle cx="38" cy="50" r="8" fill={colors.primary} />
-              <Circle cx="50" cy="45" r="9" fill={colors.primary} />
-              <Circle cx="62" cy="52" r="8" fill={colors.primary} />
-              <Path d="M25 72 L75 72" stroke={colors.primary} strokeWidth="5" strokeLinecap="round" />
+              <Circle cx="38" cy="50" r="8" fill={activeColors.primary} />
+              <Circle cx="50" cy="45" r="9" fill={activeColors.primary} />
+              <Circle cx="62" cy="52" r="8" fill={activeColors.primary} />
+              <Path d="M25 72 L75 72" stroke={activeColors.primary} strokeWidth="5" strokeLinecap="round" />
             </Svg>
-            <Text style={styles.logoText}>NestCU</Text>
+            <Text style={[styles.logoText, { color: activeColors.text }]}>NestCU</Text>
           </View>
 
           {/* Heading */}
-          <Text style={styles.heading}>Create Account</Text>
+          <Text style={[styles.heading, { color: activeColors.text }]}>Create Account</Text>
 
           {/* Campus notice chip */}
-          <View style={styles.warningChip}>
+          <View style={[styles.warningChip, isDark && { backgroundColor: 'rgba(245, 158, 11, 0.16)' }]}>
             <Feather 
               name="shield" 
               size={16} 
               color={colors.warning} 
               style={{ marginRight: 6 }} 
             />
-            <Text style={styles.warningText}>
+            <Text style={[styles.warningText, isDark && { color: '#FDE68A' }]}>
               Only COMSATS Attock (@cuiatk.edu.pk) students.
             </Text>
           </View>
@@ -347,29 +349,29 @@ export default function RegisterScreen({ navigation }) {
             </View>
 
             {/* Department Selector */}
-            <Pressable style={styles.selector} onPress={() => deptSheetRef.current.show()}>
-              <Text style={styles.selectorLabel}>Department</Text>
+            <Pressable style={[styles.selector, { borderColor: activeColors.border, backgroundColor: activeColors.inputBg }]} onPress={() => deptSheetRef.current.show()}>
+              <Text style={[styles.selectorLabel, { color: activeColors.textSecondary }]}>Department</Text>
               <View style={styles.selectorValueContainer}>
-                <Text style={[styles.selectorValue, !department && { color: colors.textTertiary }]}>
+                <Text style={[styles.selectorValue, { color: department ? activeColors.text : activeColors.textTertiary }]}>
                   {department || 'Select Department'}
                 </Text>
-                <Feather name="chevron-down" size={18} color={colors.textSecondary} />
+                <Feather name="chevron-down" size={18} color={activeColors.textSecondary} />
               </View>
             </Pressable>
 
             {/* Year of Study Selector */}
-            <Pressable style={styles.selector} onPress={() => yearSheetRef.current.show()}>
-              <Text style={styles.selectorLabel}>Year of Study</Text>
+            <Pressable style={[styles.selector, { borderColor: activeColors.border, backgroundColor: activeColors.inputBg }]} onPress={() => yearSheetRef.current.show()}>
+              <Text style={[styles.selectorLabel, { color: activeColors.textSecondary }]}>Year of Study</Text>
               <View style={styles.selectorValueContainer}>
-                <Text style={[styles.selectorValue, !yearOfStudy && { color: colors.textTertiary }]}>
+                <Text style={[styles.selectorValue, { color: yearOfStudy ? activeColors.text : activeColors.textTertiary }]}>
                   {yearOfStudy || 'Select Year'}
                 </Text>
-                <Feather name="chevron-down" size={18} color={colors.textSecondary} />
+                <Feather name="chevron-down" size={18} color={activeColors.textSecondary} />
               </View>
             </Pressable>
 
             {/* Consent Line */}
-            <Text style={styles.consentText}>
+            <Text style={[styles.consentText, { color: activeColors.textSecondary }]}>
               By creating an account, you agree to NestCU's{' '}
               <Text style={styles.consentLink} onPress={() => setPolicyType('terms')}>Terms of Use</Text>
               {' '}and{' '}
@@ -390,8 +392,8 @@ export default function RegisterScreen({ navigation }) {
               style={styles.loginLink} 
               onPress={() => navigation.navigate('Login')}
             >
-              <Text style={styles.loginLinkText}>
-                Already have an account? <Text style={{ color: colors.primary, fontWeight: '700' }}>Login</Text>
+              <Text style={[styles.loginLinkText, { color: activeColors.textSecondary }]}>
+                Already have an account? <Text style={{ color: activeColors.primary, fontWeight: '700' }}>Login</Text>
               </Text>
             </TouchableOpacity>
           </View>
@@ -410,16 +412,16 @@ export default function RegisterScreen({ navigation }) {
         {departments.map((dept, index) => (
           <TouchableOpacity 
             key={index} 
-            style={styles.sheetItem}
+            style={[styles.sheetItem, { borderBottomColor: activeColors.border }]}
             onPress={() => {
               setDepartment(dept);
               deptSheetRef.current.hide();
             }}
           >
-            <Text style={[styles.sheetItemText, department === dept && { color: colors.primary, fontWeight: '700' }]}>
+            <Text style={[styles.sheetItemText, { color: activeColors.text }, department === dept && { color: activeColors.primary, fontWeight: '700' }]}>
               {dept}
             </Text>
-            {department === dept && <Feather name="check" size={18} color={colors.primary} />}
+            {department === dept && <Feather name="check" size={18} color={activeColors.primary} />}
           </TouchableOpacity>
         ))}
       </BottomSheet>
@@ -429,16 +431,16 @@ export default function RegisterScreen({ navigation }) {
         {years.map((yr, index) => (
           <TouchableOpacity 
             key={index} 
-            style={styles.sheetItem}
+            style={[styles.sheetItem, { borderBottomColor: activeColors.border }]}
             onPress={() => {
               setYearOfStudy(yr);
               yearSheetRef.current.hide();
             }}
           >
-            <Text style={[styles.sheetItemText, yearOfStudy === yr && { color: colors.primary, fontWeight: '700' }]}>
+            <Text style={[styles.sheetItemText, { color: activeColors.text }, yearOfStudy === yr && { color: activeColors.primary, fontWeight: '700' }]}>
               {yr}
             </Text>
-            {yearOfStudy === yr && <Feather name="check" size={18} color={colors.primary} />}
+            {yearOfStudy === yr && <Feather name="check" size={18} color={activeColors.primary} />}
           </TouchableOpacity>
         ))}
       </BottomSheet>

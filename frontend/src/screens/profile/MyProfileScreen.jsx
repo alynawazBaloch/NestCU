@@ -15,7 +15,7 @@ import { useFocusEffect, useIsFocused } from '@react-navigation/native';
 import { Feather, Ionicons } from '@expo/vector-icons';
 import { Image as ExpoImage } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
-import { colors, radii, getTheme } from '../../theme';
+import { colors, radii } from '../../theme';
 import { CountUpNumber, SkeletonShimmer } from '../../components/animated';
 import FilterChip from '../../components/animated/FilterChip';
 import AnimatedButton from '../../components/animated/AnimatedButton';
@@ -23,6 +23,8 @@ import api, { resolveMediaUrl } from '../../utils/api';
 import { uploadAvatarAsset } from '../../utils/avatarUpload';
 import { pickImagesFromLibrarySafely, takePhotoWithCameraSafely } from '../../utils/mediaPickerHelper';
 import { useAuthStore } from '../../store/authStore';
+import { useTheme } from '../../context/ThemeContext';
+import { useSocket } from '../../context/SocketContext';
 import { useTabBarScroll } from '../../context/TabBarScrollContext';
 import { getCached, setCached, invalidateCache } from '../../utils/queryCache';
 
@@ -48,12 +50,13 @@ const PROFILE_TABS = [
 
 export default function MyProfileScreen({ navigation }) {
   const isFocused = useIsFocused();
-  const { user: authUser, syncUserSnapshot, fetchMe, isDark } = useAuthStore();
+  const { user: authUser, syncUserSnapshot, fetchMe } = useAuthStore();
+  const { isDark, colors: activeColors } = useTheme();
+  const { on, off } = useSocket();
   const { handleTabBarScroll } = useTabBarScroll();
-  const theme = getTheme(isDark);
-  const activeColors = theme.colors;
 
   const cachedMe = getCached('profile:me');
+  const cachedFriendsOverview = getCached('friends:overview');
   const initialProfile = cachedMe?.user || authUser || null;
 
   const [loading, setLoading] = useState(!initialProfile);
@@ -65,6 +68,12 @@ export default function MyProfileScreen({ navigation }) {
   const [profile, setProfile] = useState(initialProfile);
   const [stats, setStats] = useState(cachedMe?.stats || null);
   const [postsCount, setPostsCount] = useState(cachedMe?.postsCount || 0);
+  const [friendsList, setFriendsList] = useState(
+    () => cachedFriendsOverview?.friends || []
+  );
+  const [pendingFriendReqCount, setPendingFriendReqCount] = useState(
+    () => cachedFriendsOverview?.incomingRequests?.length || 0
+  );
   const [activity, setActivity] = useState(() => getCached('profile:activity') || []);
   const [listings, setListings] = useState(() => getCached('profile:listings') || []);
   const [reviews, setReviews] = useState(() => getCached('profile:reviews') || []);
@@ -100,12 +109,13 @@ export default function MyProfileScreen({ navigation }) {
       const targetId = currentAuthUser?._id || currentAuthUser?.id;
 
       // Fire all profile endpoints in parallel (no waterfall delays)
-      const [meRes, activityRes, listingsRes, savedRes, reviewsRes] = await Promise.allSettled([
+      const [meRes, activityRes, listingsRes, savedRes, reviewsRes, friendsRes] = await Promise.allSettled([
         fetchMe().then((me) => (me?.user ? { data: me } : api.get('/users/me'))),
         api.get('/profile/activity?limit=20'),
         api.get('/profile/listings'),
         api.get('/profile/saved'),
         targetId ? api.get(`/profile/${targetId}`) : Promise.resolve({ data: { reviews: [] } }),
+        api.get('/friends'),
       ]);
 
       let nextStats = null;
@@ -167,6 +177,19 @@ export default function MyProfileScreen({ navigation }) {
         setCached('profile:reviews', revList);
       }
 
+      if (friendsRes.status === 'fulfilled' && friendsRes.value?.data) {
+        const fData = friendsRes.value.data;
+        const fList = Array.isArray(fData.friends) ? fData.friends : [];
+        const inList = Array.isArray(fData.incomingRequests) ? fData.incomingRequests : [];
+        setFriendsList(fList);
+        setPendingFriendReqCount(inList.length);
+        setCached('friends:overview', {
+          friends: fList,
+          incomingRequests: inList,
+          outgoingRequests: Array.isArray(fData.outgoingRequests) ? fData.outgoingRequests : [],
+        });
+      }
+
       const rawApiPosts =
         nextStats?.posts ??
         nextStats?.postsCount ??
@@ -206,6 +229,18 @@ export default function MyProfileScreen({ navigation }) {
       fetchProfileData();
     }, [fetchProfileData])
   );
+
+  useEffect(() => {
+    const syncFriends = () => fetchProfileData();
+    on('friend:request', syncFriends);
+    on('friend:accepted', syncFriends);
+    on('friend:removed', syncFriends);
+    return () => {
+      off('friend:request', syncFriends);
+      off('friend:accepted', syncFriends);
+      off('friend:removed', syncFriends);
+    };
+  }, [on, off, fetchProfileData]);
 
   const onRefresh = () => {
     setAvatarError(false);
@@ -532,15 +567,18 @@ export default function MyProfileScreen({ navigation }) {
                 </View>
               </View>
               <View style={styles.cardBottomRow}>
-                <View style={styles.priceBadge}>
-                  <Text style={styles.priceText}>{formatListingPrice(item)}</Text>
+                <View style={[styles.priceBadge, { backgroundColor: subtleSurface }]}>
+                  <Text style={[styles.priceText, { color: activeColors.text }]}>{formatListingPrice(item)}</Text>
                 </View>
                 <View style={styles.cardBottomRight}>
                   <Text style={[styles.cardDate, { color: activeColors.textSecondary }]}>
                     {new Date(item.createdAt).toLocaleDateString()}
                   </Text>
                   <TouchableOpacity
-                    style={styles.listingDeleteBtn}
+                    style={[
+                      styles.listingDeleteBtn,
+                      isDark && { backgroundColor: 'rgba(239, 68, 68, 0.16)', borderColor: 'rgba(239, 68, 68, 0.4)' },
+                    ]}
                     onPress={(e) => {
                       e?.stopPropagation?.();
                       handleDeleteListing(item);
@@ -861,36 +899,36 @@ export default function MyProfileScreen({ navigation }) {
         {renderCompletenessCard()}
 
         {/* Stats Card - always render immediately from cached/authStore values */}
-        {(stats || profile || authUser || listings.length > 0 || activity.length > 0 || postsCount > 0) && (
+        {(stats || profile || authUser || listings.length > 0 || activity.length > 0 || postsCount > 0 || friendsList.length > 0) && (
           <View style={[styles.statsCard, { backgroundColor: cardBg, borderColor: cardBorder }]}>
             <View style={styles.statBox}>
-              <View style={[styles.statIconCircle, { backgroundColor: '#DBEAFE' }]}>
+              <View style={[styles.statIconCircle, { backgroundColor: isDark ? 'rgba(37, 99, 235, 0.22)' : '#DBEAFE' }]}>
                 <Feather name="navigation" size={16} color={colors.primary} />
               </View>
               <CountUpNumber
                 targetValue={stats?.ridesCompleted || stats?.rides || 0}
                 style={[styles.statNumber, { color: activeColors.text }]}
               />
-              <Text style={[styles.statLabel, { color: activeColors.textSecondary }]}>Rides Done</Text>
+              <Text style={[styles.statLabel, { color: activeColors.textSecondary }]}>Rides</Text>
             </View>
 
             <View style={[styles.statDivider, { backgroundColor: cardBorder }]} />
 
             <View style={styles.statBox}>
-              <View style={[styles.statIconCircle, { backgroundColor: '#D1FAE5' }]}>
+              <View style={[styles.statIconCircle, { backgroundColor: isDark ? 'rgba(5, 150, 105, 0.22)' : '#D1FAE5' }]}>
                 <Feather name="shopping-bag" size={16} color="#059669" />
               </View>
               <CountUpNumber
                 targetValue={stats?.itemsSold || 0}
                 style={[styles.statNumber, { color: activeColors.text }]}
               />
-              <Text style={[styles.statLabel, { color: activeColors.textSecondary }]}>Items Sold</Text>
+              <Text style={[styles.statLabel, { color: activeColors.textSecondary }]}>Sold</Text>
             </View>
 
             <View style={[styles.statDivider, { backgroundColor: cardBorder }]} />
 
             <View style={styles.statBox}>
-              <View style={[styles.statIconCircle, { backgroundColor: '#F3E8FF' }]}>
+              <View style={[styles.statIconCircle, { backgroundColor: isDark ? 'rgba(124, 58, 237, 0.22)' : '#F3E8FF' }]}>
                 <Feather name="layers" size={16} color="#7C3AED" />
               </View>
               <CountUpNumber
@@ -905,8 +943,89 @@ export default function MyProfileScreen({ navigation }) {
               />
               <Text style={[styles.statLabel, { color: activeColors.textSecondary }]}>Posts</Text>
             </View>
+
+            <View style={[styles.statDivider, { backgroundColor: cardBorder }]} />
+
+            <TouchableOpacity
+              style={styles.statBox}
+              activeOpacity={0.75}
+              onPress={() => navigation.navigate('FriendsManager', { initialTab: 'friends' })}
+            >
+              <View style={[styles.statIconCircle, { backgroundColor: isDark ? 'rgba(37, 99, 235, 0.22)' : '#EFF6FF' }]}>
+                <Ionicons name="people" size={16} color={isDark ? '#60A5FA' : '#2563EB'} />
+              </View>
+              <CountUpNumber
+                targetValue={friendsList.length}
+                style={[styles.statNumber, { color: activeColors.text }]}
+              />
+              <Text style={[styles.statLabel, { color: activeColors.textSecondary }]}>Friends</Text>
+            </TouchableOpacity>
           </View>
         )}
+
+        {/* Facebook (iOS)-style Friends Quick-Access Row */}
+        <TouchableOpacity
+          activeOpacity={0.85}
+          onPress={() =>
+            navigation.navigate('FriendsManager', {
+              initialTab: pendingFriendReqCount > 0 ? 'requests' : 'friends',
+            })
+          }
+          style={[styles.friendsQuickCard, { backgroundColor: cardBg, borderColor: cardBorder }]}
+        >
+          <View style={styles.friendsQuickLeft}>
+            <View style={[styles.friendsQuickIconCircle, { backgroundColor: isDark ? 'rgba(37, 99, 235, 0.22)' : '#EFF6FF' }]}>
+              <Ionicons name="people" size={20} color={isDark ? '#60A5FA' : '#2563EB'} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <View style={styles.friendsQuickTitleRow}>
+                <Text style={[styles.friendsQuickTitle, { color: activeColors.text }]}>Friends</Text>
+                {pendingFriendReqCount > 0 ? (
+                  <View style={styles.pendingFriendsBadge}>
+                    <Text style={styles.pendingFriendsBadgeText}>
+                      {pendingFriendReqCount} pending
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+              <Text style={[styles.friendsQuickSub, { color: activeColors.textSecondary }]}>
+                {friendsList.length === 1 ? '1 friend' : `${friendsList.length} friends`} · Tap to manage
+              </Text>
+            </View>
+          </View>
+
+          <View style={styles.friendsQuickRight}>
+            {friendsList.length > 0 && (
+              <View style={styles.avatarStack}>
+                {friendsList.slice(0, 4).map((f, idx) => {
+                  const uri = resolveMediaUrl(f.avatarUrl);
+                  return (
+                    <View
+                      key={f._id || idx}
+                      style={[
+                        styles.stackedAvatarWrap,
+                        {
+                          marginLeft: idx === 0 ? 0 : -10,
+                          borderColor: cardBg,
+                          backgroundColor: isDark ? '#1E3A8A' : '#DBEAFE',
+                        },
+                      ]}
+                    >
+                      {uri ? (
+                        <ExpoImage source={{ uri }} style={styles.stackedAvatarImg} contentFit="cover" />
+                      ) : (
+                        <Text style={[styles.stackedAvatarLetter, { color: isDark ? '#93C5FD' : '#1D4ED8' }]}>
+                          {(f.name || 'S').charAt(0).toUpperCase()}
+                        </Text>
+                      )}
+                    </View>
+                  );
+                })}
+              </View>
+            )}
+            <Feather name="chevron-right" size={18} color={activeColors.textSecondary} />
+          </View>
+        </TouchableOpacity>
 
         {/* FilterChip Tabs matching HomeScreen & ExploreScreen */}
         <ScrollView
@@ -1263,6 +1382,81 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '500',
     marginTop: 2,
+  },
+  friendsQuickCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderRadius: 20,
+    borderWidth: 1.5,
+    marginBottom: 18,
+    gap: 10,
+  },
+  friendsQuickLeft: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  friendsQuickIconCircle: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  friendsQuickTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  friendsQuickTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+  },
+  pendingFriendsBadge: {
+    backgroundColor: '#EF4444',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: radii.full,
+  },
+  pendingFriendsBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  friendsQuickSub: {
+    fontSize: 12,
+    fontWeight: '500',
+    marginTop: 2,
+  },
+  friendsQuickRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  avatarStack: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  stackedAvatarWrap: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    borderWidth: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  stackedAvatarImg: {
+    width: '100%',
+    height: '100%',
+  },
+  stackedAvatarLetter: {
+    fontSize: 11,
+    fontWeight: '800',
   },
   tabsScroll: {
     paddingBottom: 14,

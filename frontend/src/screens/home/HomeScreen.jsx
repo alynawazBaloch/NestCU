@@ -20,6 +20,7 @@ import Animated, {
 import { Feather, Ionicons } from '@expo/vector-icons';
 import { useIsFocused } from '@react-navigation/native';
 import { colors, spacing } from '../../theme';
+import { useTheme } from '../../context/ThemeContext';
 import { useAuthStore } from '../../store/authStore';
 import { useSocket } from '../../context/SocketContext';
 import { useTabBarScroll } from '../../context/TabBarScrollContext';
@@ -38,6 +39,7 @@ const { width: SCREEN_WIDTH } = Dimensions.get('window');
 export default function HomeScreen({ navigation }) {
   const isFocused = useIsFocused();
   const { user } = useAuthStore();
+  const { isDark, colors: themeColors } = useTheme();
   const { on, off } = useSocket();
   const { handleTabBarScroll } = useTabBarScroll();
   const [refreshing, setRefreshing] = useState(false);
@@ -214,15 +216,15 @@ export default function HomeScreen({ navigation }) {
   const showcaseItems = getFilteredShowcaseItems();
 
   return (
-    <View style={styles.container}>
+    <View style={[styles.container, { backgroundColor: themeColors.background }]}>
       {/* Top Header - Matching "Hi, David 👋 / Explore the world" with circular avatar */}
-      <View style={styles.header}>
+      <View style={[styles.header, { backgroundColor: themeColors.background }]}>
         <View style={styles.headerLeft}>
           <View style={styles.greetingRow}>
-            <Text style={styles.greetingName}>Hi, {firstName}</Text>
+            <Text style={[styles.greetingName, { color: themeColors.text }]}>Hi, {firstName}</Text>
             <Text style={styles.waveEmoji}>👋</Text>
           </View>
-          <Text style={styles.greetingSub}>Explore the campus</Text>
+          <Text style={[styles.greetingSub, { color: themeColors.textSecondary }]}>Explore the campus</Text>
         </View>
 
         <View style={{ flexDirection: 'row', alignItems: 'center' }}>
@@ -235,15 +237,15 @@ export default function HomeScreen({ navigation }) {
             {resolveMediaUrl(user?.avatarUrl) && !avatarError ? (
               <Image
                 source={{ uri: resolveMediaUrl(user?.avatarUrl) }}
-                style={styles.avatarImage}
+                style={[styles.avatarImage, { borderColor: themeColors.border }]}
                 onError={() => setAvatarError(true)}
               />
             ) : (
-              <View style={styles.avatarPlaceholder}>
-                <Text style={styles.avatarLetter}>{firstName.charAt(0).toUpperCase()}</Text>
+              <View style={[styles.avatarPlaceholder, { backgroundColor: themeColors.surfaceAlt, borderColor: themeColors.border }]}>
+                <Text style={[styles.avatarLetter, { color: themeColors.text }]}>{firstName.charAt(0).toUpperCase()}</Text>
               </View>
             )}
-            <View style={styles.onlineDot} />
+            <View style={[styles.onlineDot, { borderColor: themeColors.background }]} />
           </TouchableOpacity>
         </View>
       </View>
@@ -255,7 +257,7 @@ export default function HomeScreen({ navigation }) {
         scrollEventThrottle={16}
         keyboardShouldPersistTaps="handled"
         refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor="#181A1F" />
+          <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={themeColors.text} />
         }
       >
         {/* Pill Search Bar with Inline Filter Button */}
@@ -270,9 +272,9 @@ export default function HomeScreen({ navigation }) {
 
         {/* Section: Popular Places / Listings */}
         <View style={styles.sectionHeaderRow}>
-          <Text style={styles.sectionTitle}>Popular places</Text>
+          <Text style={[styles.sectionTitle, { color: themeColors.text }]}>Popular places</Text>
           <TouchableOpacity onPress={() => setShowCommandPalette(true)}>
-            <Text style={styles.viewAllText}>View all</Text>
+            <Text style={[styles.viewAllText, { color: themeColors.textSecondary }]}>View all</Text>
           </TouchableOpacity>
         </View>
 
@@ -299,8 +301,8 @@ export default function HomeScreen({ navigation }) {
             <SkeletonShimmer width={240} height={300} style={{ borderRadius: 24 }} />
           </View>
         ) : showcaseItems.length === 0 ? (
-          <View style={styles.emptyCard}>
-            <Text style={styles.emptyText}>No listings found in {selectedCategory}.</Text>
+          <View style={[styles.emptyCard, { backgroundColor: themeColors.card, borderWidth: 1, borderColor: themeColors.border }]}>
+            <Text style={[styles.emptyText, { color: themeColors.textSecondary }]}>No listings found in {selectedCategory}.</Text>
           </View>
         ) : (
           <FlatList
@@ -339,19 +341,19 @@ export default function HomeScreen({ navigation }) {
         <View style={styles.peopleModuleSection}>
           <TouchableOpacity
             activeOpacity={0.85}
-            style={styles.peopleModuleCard}
+            style={[styles.peopleModuleCard, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}
             onPress={() =>
               navigation.navigate('PeopleDirectory', {
                 initialTab: pendingFriendRequestsCount > 0 ? 'requests' : 'find',
               })
             }
           >
-            <View style={styles.peopleIconCircle}>
-              <Ionicons name="people" size={24} color="#2563EB" />
+            <View style={[styles.peopleIconCircle, { backgroundColor: isDark ? 'rgba(37, 99, 235, 0.2)' : '#EEF2FF' }]}>
+              <Ionicons name="people" size={24} color={isDark ? '#60A5FA' : '#2563EB'} />
             </View>
             <View style={styles.peopleTextCol}>
               <View style={styles.peopleTopRow}>
-                <Text style={styles.peopleTitle}>People</Text>
+                <Text style={[styles.peopleTitle, { color: themeColors.text }]}>People</Text>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                   {pendingFriendRequestsCount > 0 ? (
                     <View style={styles.peopleReqBadge}>
@@ -360,58 +362,58 @@ export default function HomeScreen({ navigation }) {
                       </Text>
                     </View>
                   ) : null}
-                  <View style={styles.peoplePillTag}>
-                    <Text style={styles.peoplePillTagText}>CAMPUS PEERS</Text>
+                  <View style={[styles.peoplePillTag, { backgroundColor: isDark ? 'rgba(99, 102, 241, 0.22)' : '#EEF2FF' }]}>
+                    <Text style={[styles.peoplePillTagText, { color: isDark ? '#A5B4FC' : '#4338CA' }]}>CAMPUS PEERS</Text>
                   </View>
                 </View>
               </View>
-              <Text style={styles.peopleTagline}>Wanna connect with your friends?</Text>
-              <Text style={styles.peopleSubtitle}>
+              <Text style={[styles.peopleTagline, { color: isDark ? '#60A5FA' : '#2563EB' }]}>Wanna connect with your friends?</Text>
+              <Text style={[styles.peopleSubtitle, { color: themeColors.textSecondary }]}>
                 Browse all registered COMSATS students, search by roll number, and send friend requests
               </Text>
             </View>
-            <Ionicons name="chevron-forward" size={20} color="#64748B" />
+            <Ionicons name="chevron-forward" size={20} color={themeColors.textSecondary} />
           </TouchableOpacity>
         </View>
 
         {/* Quick Hub Hub Navigation Grid with Dark Action Buttons */}
         <View style={styles.hubSection}>
-          <Text style={styles.sectionTitle}>Campus Services</Text>
+          <Text style={[styles.sectionTitle, { color: themeColors.text }]}>Campus Services</Text>
 
           <View style={styles.hubGrid}>
             {/* Rides Hub Card */}
-            <View style={styles.hubCard}>
+            <View style={[styles.hubCard, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
               <View style={styles.hubHeader}>
-                <View style={[styles.hubIconBadge, { backgroundColor: '#DBEAFE' }]}>
-                  <Feather name="navigation" size={20} color={colors.primary} />
+                <View style={[styles.hubIconBadge, { backgroundColor: isDark ? 'rgba(37, 99, 235, 0.2)' : '#DBEAFE' }]}>
+                  <Feather name="navigation" size={20} color={isDark ? '#60A5FA' : colors.primary} />
                 </View>
-                <Text style={styles.hubCardTag}>Daily Commute</Text>
+                <Text style={[styles.hubCardTag, { color: themeColors.textSecondary }]}>Daily Commute</Text>
               </View>
-              <Text style={styles.hubCardTitle}>Campus Rides</Text>
-              <Text style={styles.hubCardSub}>Find student carpools or offer empty seats on your route</Text>
+              <Text style={[styles.hubCardTitle, { color: themeColors.text }]}>Campus Rides</Text>
+              <Text style={[styles.hubCardSub, { color: themeColors.textSecondary }]}>Find student carpools or offer empty seats on your route</Text>
               <AnimatedButton
                 title="Book Ride"
                 icon="arrow-right"
-                variant="dark"
+                variant={isDark ? 'primary' : 'dark'}
                 onPress={() => navigation.navigate('RidesHome')}
                 style={{ marginTop: spacing.md }}
               />
             </View>
 
             {/* Hostels Hub Card */}
-            <View style={styles.hubCard}>
+            <View style={[styles.hubCard, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
               <View style={styles.hubHeader}>
-                <View style={[styles.hubIconBadge, { backgroundColor: '#F3E8FF' }]}>
-                  <Feather name="home" size={20} color="#9333EA" />
+                <View style={[styles.hubIconBadge, { backgroundColor: isDark ? 'rgba(147, 51, 234, 0.2)' : '#F3E8FF' }]}>
+                  <Feather name="home" size={20} color={isDark ? '#C084FC' : '#9333EA'} />
                 </View>
-                <Text style={styles.hubCardTag}>Verified Rooms</Text>
+                <Text style={[styles.hubCardTag, { color: themeColors.textSecondary }]}>Verified Rooms</Text>
               </View>
-              <Text style={styles.hubCardTitle}>Student Hostels</Text>
-              <Text style={styles.hubCardSub}>Compare verified hostels and schedule physical visits</Text>
+              <Text style={[styles.hubCardTitle, { color: themeColors.text }]}>Student Hostels</Text>
+              <Text style={[styles.hubCardSub, { color: themeColors.textSecondary }]}>Compare verified hostels and schedule physical visits</Text>
               <AnimatedButton
                 title="Find Hostel"
                 icon="arrow-right"
-                variant="dark"
+                variant={isDark ? 'primary' : 'dark'}
                 onPress={() => navigation.navigate('HostelList')}
                 style={{ marginTop: spacing.md }}
               />
@@ -420,27 +422,27 @@ export default function HomeScreen({ navigation }) {
             {/* Books & Tech Cards in 2 columns */}
             <View style={styles.miniHubRow}>
               <TouchableOpacity 
-                style={styles.miniHubCard}
+                style={[styles.miniHubCard, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}
                 activeOpacity={0.88}
                 onPress={() => navigation.navigate('BookMarketplace')}
               >
-                <View style={[styles.hubIconBadge, { backgroundColor: '#FEF3C7' }]}>
-                  <Feather name="book-open" size={18} color="#D97706" />
+                <View style={[styles.hubIconBadge, { backgroundColor: isDark ? 'rgba(217, 119, 6, 0.22)' : '#FEF3C7' }]}>
+                  <Feather name="book-open" size={18} color={isDark ? '#FBBF24' : '#D97706'} />
                 </View>
-                <Text style={styles.miniHubTitle}>Books Market</Text>
-                <Text style={styles.miniHubSub}>Buy, sell or trade course sets</Text>
+                <Text style={[styles.miniHubTitle, { color: themeColors.text }]}>Books Market</Text>
+                <Text style={[styles.miniHubSub, { color: themeColors.textSecondary }]}>Buy, sell or trade course sets</Text>
               </TouchableOpacity>
 
               <TouchableOpacity 
-                style={styles.miniHubCard}
+                style={[styles.miniHubCard, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}
                 activeOpacity={0.88}
                 onPress={() => navigation.navigate('TechMarketplace')}
               >
-                <View style={[styles.hubIconBadge, { backgroundColor: '#D1FAE5' }]}>
-                  <Feather name="cpu" size={18} color="#059669" />
+                <View style={[styles.hubIconBadge, { backgroundColor: isDark ? 'rgba(5, 150, 105, 0.22)' : '#D1FAE5' }]}>
+                  <Feather name="cpu" size={18} color={isDark ? '#34D399' : '#059669'} />
                 </View>
-                <Text style={styles.miniHubTitle}>Tech Resale</Text>
-                <Text style={styles.miniHubSub}>Laptops, calculators & gear</Text>
+                <Text style={[styles.miniHubTitle, { color: themeColors.text }]}>Tech Resale</Text>
+                <Text style={[styles.miniHubSub, { color: themeColors.textSecondary }]}>Laptops, calculators & gear</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -455,26 +457,26 @@ export default function HomeScreen({ navigation }) {
         onRequestClose={() => setShowCommandPalette(false)}
       >
         <View style={styles.cmdOverlay}>
-          <GlassCard style={styles.cmdCard}>
-            <View style={styles.cmdHeader}>
-              <Feather name="search" size={20} color="#181A1F" style={{ marginRight: 10 }} />
+          <GlassCard style={[styles.cmdCard, { backgroundColor: themeColors.card }]}>
+            <View style={[styles.cmdHeader, { borderBottomColor: themeColors.border }]}>
+              <Feather name="search" size={20} color={themeColors.text} style={{ marginRight: 10 }} />
               <TextInput
-                style={styles.cmdInput}
+                style={[styles.cmdInput, { color: themeColors.text }]}
                 placeholder="Type to search NestCU campus..."
-                placeholderTextColor={colors.textMuted}
+                placeholderTextColor={themeColors.textSecondary}
                 value={searchQuery}
                 onChangeText={handleSearch}
                 autoFocus
               />
               <TouchableOpacity onPress={() => setShowCommandPalette(false)}>
-                <Feather name="x" size={20} color={colors.textSecondary} />
+                <Feather name="x" size={20} color={themeColors.textSecondary} />
               </TouchableOpacity>
             </View>
 
             <ScrollView style={styles.cmdResultsScroll}>
               {!searchQuery ? (
                 <View style={{ gap: spacing.sm }}>
-                  <Text style={styles.cmdSectionHeader}>Quick Navigation</Text>
+                  <Text style={[styles.cmdSectionHeader, { color: themeColors.textSecondary }]}>Quick Navigation</Text>
                   {[
                     { label: 'Campus Rides Hub', screen: 'RidesHome', icon: 'navigation' },
                     { label: 'Verified Student Hostels', screen: 'HostelList', icon: 'home' },
@@ -485,15 +487,15 @@ export default function HomeScreen({ navigation }) {
                   ].map((shortcut) => (
                     <TouchableOpacity
                       key={shortcut.screen}
-                      style={styles.shortcutRow}
+                      style={[styles.shortcutRow, { borderBottomColor: themeColors.border }]}
                       onPress={() => {
                         setShowCommandPalette(false);
                         navigation.navigate(shortcut.screen);
                       }}
                     >
-                      <Feather name={shortcut.icon} size={16} color="#181A1F" style={{ marginRight: 12 }} />
-                      <Text style={styles.shortcutText}>{shortcut.label}</Text>
-                      <Feather name="arrow-right" size={16} color={colors.textMuted} />
+                      <Feather name={shortcut.icon} size={16} color={themeColors.text} style={{ marginRight: 12 }} />
+                      <Text style={[styles.shortcutText, { color: themeColors.text }]}>{shortcut.label}</Text>
+                      <Feather name="arrow-right" size={16} color={themeColors.textSecondary} />
                     </TouchableOpacity>
                   ))}
                 </View>
@@ -515,7 +517,7 @@ export default function HomeScreen({ navigation }) {
 
                   return (
                     <View key={module} style={{ marginBottom: spacing.base }}>
-                      <Text style={styles.cmdSectionHeader}>{details.title}</Text>
+                      <Text style={[styles.cmdSectionHeader, { color: themeColors.textSecondary }]}>{details.title}</Text>
                       {items.map((item) => (
                         <TouchableOpacity
                           key={item._id}
@@ -526,15 +528,15 @@ export default function HomeScreen({ navigation }) {
                             navigation.navigate(details.screen, { id: item._id });
                           }}
                         >
-                          <Feather name={details.icon} size={16} color="#181A1F" style={{ marginRight: 10 }} />
-                          <Text style={styles.searchResultLabel}>{details.label(item)}</Text>
+                          <Feather name={details.icon} size={16} color={themeColors.text} style={{ marginRight: 10 }} />
+                          <Text style={[styles.searchResultLabel, { color: themeColors.text }]}>{details.label(item)}</Text>
                         </TouchableOpacity>
                       ))}
                     </View>
                   );
                 })
               ) : (
-                <ActivityIndicator size="small" color="#181A1F" style={{ marginVertical: 20 }} />
+                <ActivityIndicator size="small" color={themeColors.primary} style={{ marginVertical: 20 }} />
               )}
             </ScrollView>
           </GlassCard>

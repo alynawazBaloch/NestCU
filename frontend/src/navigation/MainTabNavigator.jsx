@@ -29,10 +29,11 @@ import MyProfileScreen from '../screens/profile/MyProfileScreen';
 import MessagesHubScreen from '../screens/messaging/MessagesHubScreen';
 import BottomSheet from '../components/animated/BottomSheet';
 import { useAuthStore } from '../store/authStore';
+import { useTheme } from '../context/ThemeContext';
 import { useSocket } from '../context/SocketContext';
 import { useTabBarScroll } from '../context/TabBarScrollContext';
 import api, { resolveMediaUrl } from '../utils/api';
-import { colors, spacing, typography, getTheme } from '../theme';
+import { colors, spacing, typography } from '../theme';
 import { triggerHaptic } from '../utils/haptics';
 
 const Tab = createBottomTabNavigator();
@@ -313,20 +314,19 @@ function LiquidGlassTabBar({
   const activeMeta = TAB_CONFIG[activeRoute?.name] || { label: 'Home', icon: 'home' };
 
   const glassGradientColors = isDark
-    ? ['rgba(255, 255, 255, 0.14)', 'rgba(15, 23, 42, 0.30)', 'rgba(255, 255, 255, 0.08)']
-    : ['rgba(255, 255, 255, 0.36)', 'rgba(255, 255, 255, 0.10)', 'rgba(255, 255, 255, 0.24)'];
+    ? ['rgba(15, 23, 42, 0.95)', 'rgba(15, 23, 42, 0.92)', 'rgba(30, 41, 59, 0.94)']
+    : ['rgba(255, 255, 255, 0.92)', 'rgba(255, 255, 255, 0.85)', 'rgba(255, 255, 255, 0.90)'];
 
   const prismaticSweepColors = isDark
-    ? ['rgba(255, 255, 255, 0.20)', 'rgba(96, 165, 250, 0.09)', 'rgba(255, 255, 255, 0.04)']
+    ? ['rgba(56, 189, 248, 0.10)', 'rgba(15, 23, 42, 0.12)', 'rgba(255, 255, 255, 0.04)']
     : ['rgba(255, 255, 255, 0.45)', 'rgba(219, 234, 254, 0.12)', 'rgba(255, 255, 255, 0.20)'];
 
-  const lensGlintColors = [
-    'rgba(255, 255, 255, 0.24)',
-    'rgba(255, 255, 255, 0.03)',
-  ];
+  const lensGlintColors = isDark
+    ? ['rgba(56, 189, 248, 0.28)', 'rgba(37, 99, 235, 0.14)']
+    : ['rgba(255, 255, 255, 0.24)', 'rgba(255, 255, 255, 0.03)'];
 
   const capsuleBorderColor = isDark
-    ? 'rgba(255, 255, 255, 0.30)'
+    ? 'rgba(255, 255, 255, 0.14)'
     : 'rgba(255, 255, 255, 0.92)';
 
   const specularColor = isDark
@@ -457,10 +457,10 @@ function LiquidGlassTabBar({
                     : state.index === index;
 
                 const tintColor = isHighlighted
-                  ? '#FFFFFF'
+                  ? (isDark ? '#38BDF8' : '#FFFFFF')
                   : isDark
                     ? '#94A3B8'
-                    : '#475569';
+                    : '#64748B';
 
                 const renderIcon = () => {
                   if (route.name === 'Profile' && hasValidAvatar) {
@@ -586,14 +586,12 @@ export default function MainTabNavigator({ navigation }) {
   const postSheetRef = useRef(null);
   const {
     user,
-    isDark,
     unreadMessagesCount,
     setUnreadMessagesCount,
     incrementUnreadMessagesCount,
   } = useAuthStore();
+  const { isDark, colors: activeColors } = useTheme();
   const { isConnected, on, off } = useSocket();
-  const theme = getTheme(isDark);
-  const activeColors = theme.colors;
 
   const userId = (user?._id || user?.id)?.toString();
 
@@ -690,32 +688,32 @@ export default function MainTabNavigator({ navigation }) {
       <BottomSheet ref={postSheetRef} title="What would you like to post?">
         <View style={styles.sheetContent}>
           <TouchableOpacity
-            style={styles.actionItem}
+            style={[styles.actionItem, { borderBottomColor: activeColors.border }]}
             onPress={() => handlePostAction('PostRide')}
           >
-            <Feather name="navigation" size={20} color={colors.primary} />
-            <Text style={styles.actionText}>Offer a Ride</Text>
+            <Feather name="navigation" size={20} color={activeColors.primary} />
+            <Text style={[styles.actionText, { color: activeColors.text }]}>Offer a Ride</Text>
           </TouchableOpacity>
           <TouchableOpacity
-            style={styles.actionItem}
+            style={[styles.actionItem, { borderBottomColor: activeColors.border }]}
             onPress={() => handlePostAction('AddHostel')}
           >
-            <Feather name="home" size={20} color={colors.primary} />
-            <Text style={styles.actionText}>List a Hostel</Text>
+            <Feather name="home" size={20} color={activeColors.primary} />
+            <Text style={[styles.actionText, { color: activeColors.text }]}>List a Hostel</Text>
           </TouchableOpacity>
           <TouchableOpacity
-            style={styles.actionItem}
+            style={[styles.actionItem, { borderBottomColor: activeColors.border }]}
             onPress={() => handlePostAction('ListBook')}
           >
-            <Feather name="book-open" size={20} color={colors.primary} />
-            <Text style={styles.actionText}>Sell/Exchange a Book</Text>
+            <Feather name="book-open" size={20} color={activeColors.primary} />
+            <Text style={[styles.actionText, { color: activeColors.text }]}>Sell/Exchange a Book</Text>
           </TouchableOpacity>
           <TouchableOpacity
-            style={styles.actionItem}
+            style={[styles.actionItem, { borderBottomWidth: 0 }]}
             onPress={() => handlePostAction('ListTechItem')}
           >
-            <Feather name="cpu" size={20} color={colors.primary} />
-            <Text style={styles.actionText}>Resell Tech Item</Text>
+            <Feather name="cpu" size={20} color={activeColors.primary} />
+            <Text style={[styles.actionText, { color: activeColors.text }]}>Resell Tech Item</Text>
           </TouchableOpacity>
         </View>
       </BottomSheet>

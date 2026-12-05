@@ -12,17 +12,18 @@ import {
   Switch,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useIsFocused } from '@react-navigation/native';
 import { Feather, Ionicons } from '@expo/vector-icons';
 import { Image as ExpoImage } from 'expo-image';
-import { colors, radii, getTheme } from '../../theme';
+import { colors, radii } from '../../theme';
+import { useTheme } from '../../context/ThemeContext';
 import api, { resolveMediaUrl } from '../../utils/api';
 import { pickImageFromGallery, appendAssetToFormData, isLocalImageAsset } from '../../utils/imagePicker';
 import { invalidateCache } from '../../utils/queryCache';
-import { useAuthStore } from '../../store/authStore';
 
 export default function CreateGroupScreen({ navigation }) {
-  const { isDark } = useAuthStore();
-  const activeColors = getTheme(isDark).colors;
+  const isFocused = useIsFocused();
+  const { isDark, colors: activeColors } = useTheme();
 
   const [step, setStep] = useState(1); // 1: Select Accepted Friends, 2: Group Name/Icon/Settings
   const [search, setSearch] = useState('');
@@ -145,9 +146,15 @@ export default function CreateGroupScreen({ navigation }) {
     }
   };
 
-  const pageBg = isDark ? activeColors.background : '#F8FAFC';
-  const cardBg = isDark ? activeColors.surfaceAlt : '#FFFFFF';
-  const cardBorder = isDark ? activeColors.border : '#E2E8F0';
+  useEffect(() => {
+    if (isFocused) {
+      loadFriends();
+    }
+  }, [isFocused, loadFriends]);
+
+  const pageBg = activeColors.background;
+  const cardBg = activeColors.card;
+  const cardBorder = activeColors.border;
   const selectedIds = new Set(selectedMembers.map((m) => String(m._id)));
 
   return (
@@ -175,9 +182,9 @@ export default function CreateGroupScreen({ navigation }) {
       {step === 1 ? (
         <>
           {/* Privacy Notice */}
-          <View style={styles.privacyBanner}>
-            <Feather name="shield" size={15} color="#1D4ED8" />
-            <Text style={styles.privacyBannerText}>
+          <View style={[styles.privacyBanner, { backgroundColor: isDark ? 'rgba(37, 99, 235, 0.16)' : '#EFF6FF', borderBottomColor: isDark ? 'rgba(59, 130, 246, 0.35)' : '#BFDBFE' }]}>
+            <Feather name="shield" size={15} color={isDark ? '#93C5FD' : '#1D4ED8'} />
+            <Text style={[styles.privacyBannerText, { color: isDark ? '#BFDBFE' : '#1E40AF' }]}>
               Only your accepted friends can be invited to groups. They must accept your invite before joining.
             </Text>
           </View>
@@ -188,16 +195,16 @@ export default function CreateGroupScreen({ navigation }) {
                 {selectedMembers.map((m) => (
                   <TouchableOpacity
                     key={m._id}
-                    style={styles.selectedChip}
+                    style={[styles.selectedChip, { backgroundColor: isDark ? 'rgba(37, 99, 235, 0.25)' : '#DBEAFE' }]}
                     onPress={() => toggleMember(m)}
                   >
                     <View style={styles.chipAvatar}>
                       <Text style={styles.chipAvatarText}>{(m.name || 'S').charAt(0).toUpperCase()}</Text>
                     </View>
-                    <Text style={styles.chipName} numberOfLines={1}>
+                    <Text style={[styles.chipName, { color: isDark ? '#E0F2FE' : '#1E3A8A' }]} numberOfLines={1}>
                       {(m.name || '').split(' ')[0]}
                     </Text>
-                    <Feather name="x" size={14} color="#1D4ED8" />
+                    <Feather name="x" size={14} color={isDark ? '#93C5FD' : '#1D4ED8'} />
                   </TouchableOpacity>
                 ))}
               </ScrollView>

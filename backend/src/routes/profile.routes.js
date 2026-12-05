@@ -833,6 +833,34 @@ router.get('/saved', protect, async (req, res, next) => {
   }
 });
 
+// PATCH /api/profile/preferences - update user UI preferences (e.g., darkMode)
+router.patch('/preferences', protect, async (req, res, next) => {
+  try {
+    const { darkMode } = req.body || {};
+    if (typeof darkMode !== 'boolean') {
+      return res.status(400).json({ error: 'darkMode must be a boolean.' });
+    }
+
+    const updatedUser = await User.findByIdAndUpdate(
+      req.user._id,
+      { $set: { 'preferences.darkMode': darkMode } },
+      { new: true, runValidators: true }
+    ).select('preferences');
+
+    if (!updatedUser) {
+      return res.status(404).json({ error: 'User not found.' });
+    }
+
+    res.status(200).json({
+      message: 'Preferences updated successfully.',
+      preferences: updatedUser.preferences || { darkMode },
+      darkMode: Boolean(updatedUser.preferences?.darkMode)
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // GET /api/profile/:id - get public profile details (strict allowlist, privacy enforcement)
 router.get('/:id', protect, async (req, res, next) => {
   try {

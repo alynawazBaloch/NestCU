@@ -2,6 +2,7 @@ import React, { useEffect } from 'react';
 import { View, ActivityIndicator } from 'react-native';
 import { createStackNavigator } from '@react-navigation/stack';
 import { useAuthStore } from '../store/authStore';
+import { useTheme } from '../context/ThemeContext';
 import SplashScreen from '../screens/auth/SplashScreen';
 import OnboardingScreen from '../screens/auth/OnboardingScreen';
 import LoginScreen from '../screens/auth/LoginScreen';
@@ -25,6 +26,7 @@ import EditProfileScreen from '../screens/profile/EditProfileScreen';
 import TransactionHistoryScreen from '../screens/profile/TransactionHistoryScreen';
 import SettingsScreen from '../screens/profile/SettingsScreen';
 import UserProfileScreen from '../screens/profile/UserProfileScreen';
+import FriendsManagerScreen from '../screens/profile/FriendsManagerScreen';
 import NotificationsScreen from '../screens/notifications/NotificationsScreen';
 
 // Academic Hub Screens
@@ -80,6 +82,7 @@ const Stack = createStackNavigator();
 export default function RootNavigator() {
   const isHydrated = useAuthStore((state) => state.isHydrated);
   const hydrateAuth = useAuthStore((state) => state.hydrateAuth);
+  const { colors: activeColors } = useTheme();
 
   useEffect(() => {
     hydrateAuth();
@@ -87,7 +90,7 @@ export default function RootNavigator() {
 
   if (!isHydrated) {
     return (
-      <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#F8FAFC' }}>
+      <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: activeColors.background }}>
         <ActivityIndicator size="large" color="#1D4ED8" />
       </View>
     );
@@ -99,7 +102,7 @@ export default function RootNavigator() {
         initialRouteName="Splash"
         screenOptions={{
           headerShown: false,
-          cardStyle: { backgroundColor: '#F8FAFC' },
+          cardStyle: { backgroundColor: activeColors.background },
         }}
       >
         <Stack.Screen name="Splash" component={SplashScreen} />
@@ -125,6 +128,7 @@ export default function RootNavigator() {
         <Stack.Screen name="TransactionHistory" component={TransactionHistoryScreen} />
         <Stack.Screen name="Settings" component={SettingsScreen} />
         <Stack.Screen name="UserProfile" component={UserProfileScreen} />
+        <Stack.Screen name="FriendsManager" component={FriendsManagerScreen} />
         <Stack.Screen name="Notifications" component={NotificationsScreen} />
 
         <Stack.Screen name="AcademicHub" component={AcademicHubHomeScreen} />

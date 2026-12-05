@@ -277,5 +277,43 @@ api.interceptors.response.use(
   }
 );
 
+const isRequestCanceled = (error) => {
+  if (!error) return false;
+  if (typeof axios.isCancel === 'function' && axios.isCancel(error)) return true;
+  const code = error.code || '';
+  const name = error.name || '';
+  const msg = String(error.message || '').toLowerCase();
+  return (
+    code === 'ERR_CANCELED' ||
+    name === 'AbortError' ||
+    name === 'CanceledError' ||
+    msg === 'canceled' ||
+    msg.includes('aborted')
+  );
+};
+
+const retryOnNetworkError = async (fn, { retries = 1, delayMs = 800, signal } = {}) => {
+  let lastError;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    if (signal?.aborted) {
+      const abortErr = new Error('canceled');
+      abortErr.name = 'AbortError';
+      abortErr.code = 'ERR_CANCELED';
+      throw abortErr;
+    }
+    try {
+      return await fn();
+    } catch (err) {
+      lastError = err;
+      if (isRequestCanceled(err)) throw err;
+      const status = err?.response?.status;
+      const isTransient = !status || status >= 500 || err?.code === 'ECONNABORTED';
+      if (!isTransient || attempt >= retries) throw err;
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+  throw lastError;
+};
+
 export default api;
-export { API_URL, getBaseUrl, resolveMediaUrl };
+export { API_URL, getBaseUrl, resolveMediaUrl, isRequestCanceled, retryOnNetworkError };

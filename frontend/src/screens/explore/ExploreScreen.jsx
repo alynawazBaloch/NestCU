@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   StyleSheet,
   View,
@@ -15,7 +15,8 @@ import { Image as ExpoImage } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Feather } from '@expo/vector-icons';
 import { colors, typography, radii, shadows } from '../../theme';
-import api from '../../utils/api';
+import { useTheme } from '../../context/ThemeContext';
+import api, { isRequestCanceled, retryOnNetworkError } from '../../utils/api';
 import { fetchWithCache } from '../../utils/queryCache';
 import { useTabBarScroll } from '../../context/TabBarScrollContext';
 import { triggerHaptic } from '../../utils/haptics';
@@ -82,6 +83,7 @@ function formatRelativeTime(dateStr) {
 }
 
 export default function ExploreScreen({ navigation }) {
+  const { isDark, colors: themeColors } = useTheme();
   const { handleTabBarScroll } = useTabBarScroll();
   const [items, setItems] = useState([]);
   const [selectedModule, setSelectedModule] = useState('all');
@@ -92,9 +94,18 @@ export default function ExploreScreen({ navigation }) {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState(null);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const abortControllerRef = useRef(null);
 
   // Fetch feed items
   const fetchFeed = useCallback(async (isRefresh = false, mod = selectedModule, cur = null) => {
+    if (!cur && abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const controller = !cur ? new AbortController() : null;
+    if (controller) {
+      abortControllerRef.current = controller;
+    }
+
     if (isRefresh) {
       setRefreshing(true);
       setError(null);
@@ -114,7 +125,10 @@ export default function ExploreScreen({ navigation }) {
         await fetchWithCache(
           `explore:${mod}`,
           async () => {
-            const res = await api.get(url);
+            const res = await retryOnNetworkError(
+              () => api.get(url, { signal: controller?.signal }),
+              { retries: 1, delayMs: 800, signal: controller?.signal }
+            );
             return {
               items: res.data.items || [],
               nextCursor: res.data.nextCursor || null,
@@ -123,15 +137,17 @@ export default function ExploreScreen({ navigation }) {
           },
           {
             onData: (cached) => {
+              if (controller?.signal?.aborted) return;
               setItems(cached?.items || []);
               setCursor(cached?.nextCursor || null);
               setHasMore(Boolean(cached?.hasMore));
+              setError(null);
               setLoadingInitial(false);
             },
           }
         );
       } else {
-        const res = await api.get(url);
+        const res = await retryOnNetworkError(() => api.get(url), { retries: 1, delayMs: 800 });
         const newItems = res.data.items || [];
         const nextCur = res.data.nextCursor || null;
         const more = Boolean(res.data.hasMore);
@@ -141,12 +157,17 @@ export default function ExploreScreen({ navigation }) {
         setHasMore(more);
       }
     } catch (err) {
+      if (isRequestCanceled(err) || controller?.signal?.aborted) {
+        return;
+      }
       console.warn('Explore feed error:', err?.message || err);
       setError(err?.response?.data?.error || 'Failed to load explore feed. Please try again.');
     } finally {
-      setLoadingInitial(false);
-      setLoadingMore(false);
-      setRefreshing(false);
+      if (!controller || !controller.signal.aborted) {
+        setLoadingInitial(false);
+        setLoadingMore(false);
+        setRefreshing(false);
+      }
     }
   }, [selectedModule]);
 
@@ -155,7 +176,12 @@ export default function ExploreScreen({ navigation }) {
     setCursor(null);
     setHasMore(false);
     fetchFeed(false, selectedModule, null);
-  }, [selectedModule]);
+    return () => {
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+    };
+  }, [selectedModule, fetchFeed]);
 
   const handleRefresh = () => {
     triggerHaptic('impactLight');
@@ -199,10 +225,10 @@ export default function ExploreScreen({ navigation }) {
         onPress={() => handleCardPress(item)}
         style={styles.cardTouchable}
       >
-        <GlassCard style={styles.cardWrap}>
+        <GlassCard style={[styles.cardWrap, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
           <View style={styles.cardContent}>
             {/* Visual Media Thumbnail */}
-            <View style={styles.thumbnailContainer}>
+            <View style={[styles.thumbnailContainer, { backgroundColor: themeColors.surfaceAlt }]}>
               {item.imageUrl ? (
                 <ExpoImage
                   source={{ uri: item.imageUrl }}
@@ -233,19 +259,19 @@ export default function ExploreScreen({ navigation }) {
             {/* Info Column */}
             <View style={styles.infoCol}>
               <View style={styles.infoHeaderRow}>
-                <Text style={styles.titleText} numberOfLines={2}>
+                <Text style={[styles.titleText, { color: themeColors.text }]} numberOfLines={2}>
                   {item.title}
                 </Text>
               </View>
 
-              <Text style={styles.subtitleText} numberOfLines={1}>
+              <Text style={[styles.subtitleText, { color: themeColors.textSecondary }]} numberOfLines={1}>
                 {item.subtitle}
               </Text>
 
               <View style={styles.cardFooter}>
                 {item.price !== null && item.price !== undefined ? (
-                  <View style={styles.priceBadge}>
-                    <Text style={styles.priceLabel}>
+                  <View style={[styles.priceBadge, { backgroundColor: themeColors.surfaceAlt, borderColor: themeColors.border }]}>
+                    <Text style={[styles.priceLabel, { color: themeColors.text }]}>
                       {typeof item.price === 'number'
                         ? item.type === 'hostel'
                           ? `PKR ${item.price.toLocaleString()}/mo`
@@ -258,7 +284,7 @@ export default function ExploreScreen({ navigation }) {
                 )}
 
                 {timeAgo ? (
-                  <Text style={styles.timeAgoText}>{timeAgo}</Text>
+                  <Text style={[styles.timeAgoText, { color: themeColors.textTertiary }]}>{timeAgo}</Text>
                 ) : null}
               </View>
             </View>
@@ -272,7 +298,7 @@ export default function ExploreScreen({ navigation }) {
   const renderSkeletons = () => (
     <View style={styles.skeletonContainer}>
       {[1, 2, 3, 4].map(idx => (
-        <View key={idx} style={styles.skeletonCard}>
+        <View key={idx} style={[styles.skeletonCard, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
           <SkeletonShimmer width={100} height={100} style={{ borderRadius: radii.md }} />
           <View style={{ flex: 1, marginLeft: 14, gap: 8 }}>
             <SkeletonShimmer width="40%" height={14} style={{ borderRadius: radii.sm }} />
@@ -286,21 +312,21 @@ export default function ExploreScreen({ navigation }) {
   );
 
   return (
-    <SafeAreaView style={styles.container} edges={['top']}>
-      <StatusBar barStyle="dark-content" backgroundColor="#FFFFFF" />
+    <SafeAreaView style={[styles.container, { backgroundColor: themeColors.background }]} edges={['top']}>
+      <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} backgroundColor={themeColors.background} />
 
       {/* Header Section */}
       <View style={styles.header}>
         <View>
-          <Text style={styles.screenTitle}>Explore</Text>
-          <Text style={styles.screenSub}>Everything happening on campus</Text>
+          <Text style={[styles.screenTitle, { color: themeColors.text }]}>Explore</Text>
+          <Text style={[styles.screenSub, { color: themeColors.textSecondary }]}>Everything happening on campus</Text>
         </View>
         <TouchableOpacity
-          style={styles.searchIconBtn}
+          style={[styles.searchIconBtn, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}
           onPress={() => setShowCommandPalette(true)}
           activeOpacity={0.8}
         >
-          <Feather name="search" size={20} color="#181A1F" />
+          <Feather name="search" size={20} color={themeColors.text} />
         </TouchableOpacity>
       </View>
 
@@ -321,7 +347,7 @@ export default function ExploreScreen({ navigation }) {
       </View>
 
       {/* Module Filter Chips */}
-      <View style={styles.filterBar}>
+      <View style={[styles.filterBar, { borderBottomColor: themeColors.border }]}>
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -348,10 +374,10 @@ export default function ExploreScreen({ navigation }) {
       ) : error ? (
         <View style={styles.errorBox}>
           <Feather name="alert-circle" size={48} color={colors.danger} />
-          <Text style={styles.errorTitle}>Could not load feed</Text>
-          <Text style={styles.errorSub}>{error}</Text>
+          <Text style={[styles.errorTitle, { color: themeColors.text }]}>Could not load feed</Text>
+          <Text style={[styles.errorSub, { color: themeColors.textSecondary }]}>{error}</Text>
           <TouchableOpacity
-            style={styles.retryBtn}
+            style={[styles.retryBtn, { backgroundColor: themeColors.primary }]}
             onPress={() => fetchFeed(false, selectedModule, null)}
           >
             <Feather name="refresh-cw" size={16} color="#FFFFFF" style={{ marginRight: 6 }} />
@@ -361,20 +387,23 @@ export default function ExploreScreen({ navigation }) {
       ) : items.length === 0 ? (
         <View style={styles.emptyBox}>
           <LinearGradient
-            colors={['#F1F5F9', '#E2E8F0']}
+            colors={isDark ? ['#1E293B', '#0F172A'] : ['#F1F5F9', '#E2E8F0']}
             style={styles.emptyIconCircle}
           >
-            <Feather name="compass" size={42} color="#94A3B8" />
+            <Feather name="compass" size={42} color={themeColors.textSecondary} />
           </LinearGradient>
-          <Text style={styles.emptyTitle}>No active listings found</Text>
-          <Text style={styles.emptySub}>
+          <Text style={[styles.emptyTitle, { color: themeColors.text }]}>No active listings found</Text>
+          <Text style={[styles.emptySub, { color: themeColors.textSecondary }]}>
             {selectedModule === 'all'
               ? 'Be the first to share a ride, textbook, or tech gadget on campus!'
               : `There are currently no active ${selectedModule} listings.`}
           </Text>
-          <TouchableOpacity style={styles.refreshEmptyBtn} onPress={handleRefresh}>
-            <Feather name="refresh-cw" size={15} color="#2563EB" style={{ marginRight: 6 }} />
-            <Text style={styles.refreshEmptyBtnText}>Refresh Feed</Text>
+          <TouchableOpacity
+            style={[styles.refreshEmptyBtn, { backgroundColor: isDark ? 'rgba(37, 99, 235, 0.2)' : '#EFF6FF' }]}
+            onPress={handleRefresh}
+          >
+            <Feather name="refresh-cw" size={15} color={themeColors.primary} style={{ marginRight: 6 }} />
+            <Text style={[styles.refreshEmptyBtnText, { color: themeColors.primary }]}>Refresh Feed</Text>
           </TouchableOpacity>
         </View>
       ) : (

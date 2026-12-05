@@ -17,7 +17,8 @@ import { useIsFocused } from '@react-navigation/native';
 import { Feather, Ionicons } from '@expo/vector-icons';
 import { Image as ExpoImage } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
-import { colors, typography, radii, getTheme } from '../../theme';
+import { colors, typography, radii } from '../../theme';
+import { useTheme } from '../../context/ThemeContext';
 import FilterChip from '../../components/animated/FilterChip';
 import AnimatedButton from '../../components/animated/AnimatedButton';
 import api, { resolveMediaUrl } from '../../utils/api';
@@ -35,10 +36,9 @@ export default function UserProfileScreen({ route, navigation }) {
   const { id, initialUser, user: paramUser } = route.params || {};
   const seededUser = initialUser || paramUser || null;
   const isFocused = useIsFocused();
-  const { user: authUser, isDark } = useAuthStore();
+  const authUser = useAuthStore((s) => s.user);
+  const { isDark, colors: activeColors } = useTheme();
   const { on, off } = useSocket();
-  const theme = getTheme(isDark);
-  const activeColors = theme.colors;
 
   const [loading, setLoading] = useState(!seededUser);
   const [refreshing, setRefreshing] = useState(false);

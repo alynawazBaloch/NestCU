@@ -10,18 +10,17 @@ import {
   ActivityIndicator,
   Alert,
   Modal,
-  Appearance,
   Linking,
   Share,
   Platform
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import Constants from 'expo-constants';
 import * as Device from 'expo-device';
 import { Feather } from '@expo/vector-icons';
 import { Image as ExpoImage } from 'expo-image';
-import { colors, spacing, typography, radii, shadows, getTheme } from '../../theme';
+import { spacing, typography, radii, shadows } from '../../theme';
+import { useTheme } from '../../context/ThemeContext';
 import api from '../../utils/api';
 import { useAuthStore } from '../../store/authStore';
 import { getToken } from '../../utils/secureStore';
@@ -29,9 +28,8 @@ import PolicyModal from '../../components/system/PolicyModal';
 import { triggerHaptic } from '../../utils/haptics';
 
 export default function SettingsScreen({ navigation }) {
-  const { user, clearAuth: clearAuthStore, isDark, toggleTheme, setTheme } = useAuthStore();
-  const theme = getTheme(isDark);
-  const activeColors = theme.colors;
+  const { user, clearAuth: clearAuthStore } = useAuthStore();
+  const { isDark, colors: activeColors, setDarkMode } = useTheme();
   const [loading, setLoading] = useState(true);
 
   // Notifications State (all 6 toggles + quiet hours)
@@ -549,9 +547,11 @@ export default function SettingsScreen({ navigation }) {
             </View>
             <Switch
               value={isDark}
-              onValueChange={async () => {
-                toggleTheme();
-                await AsyncStorage.setItem('nestcu_theme_is_dark', (!isDark).toString());
+              onValueChange={() => {
+                const nextVal = !isDark;
+                triggerHaptic('selection');
+                setDarkMode(nextVal);
+                api.patch('/profile/preferences', { darkMode: nextVal }).catch(() => {});
               }}
               trackColor={{ false: '#CBD5E1', true: activeColors.primary }}
             />
@@ -566,7 +566,7 @@ export default function SettingsScreen({ navigation }) {
             value={currentPassword}
             onChangeText={setCurrentPassword}
             secureTextEntry
-            style={[styles.input, { backgroundColor: isDark ? activeColors.card : '#F8FAFC', borderColor: activeColors.border, color: activeColors.text }]}
+            style={[styles.input, { backgroundColor: activeColors.inputBg, borderColor: activeColors.border, color: activeColors.text }]}
             placeholder="••••••••"
             placeholderTextColor={activeColors.textTertiary || '#94A3B8'}
           />
@@ -576,7 +576,7 @@ export default function SettingsScreen({ navigation }) {
             value={newPassword}
             onChangeText={setNewPassword}
             secureTextEntry
-            style={[styles.input, { backgroundColor: isDark ? activeColors.card : '#F8FAFC', borderColor: activeColors.border, color: activeColors.text }]}
+            style={[styles.input, { backgroundColor: activeColors.inputBg, borderColor: activeColors.border, color: activeColors.text }]}
             placeholder="Min 8 characters with 1 number"
             placeholderTextColor={activeColors.textTertiary || '#94A3B8'}
           />
@@ -586,7 +586,7 @@ export default function SettingsScreen({ navigation }) {
             value={confirmPassword}
             onChangeText={setConfirmPassword}
             secureTextEntry
-            style={[styles.input, { backgroundColor: isDark ? activeColors.card : '#F8FAFC', borderColor: activeColors.border, color: activeColors.text }]}
+            style={[styles.input, { backgroundColor: activeColors.inputBg, borderColor: activeColors.border, color: activeColors.text }]}
             placeholder="••••••••"
             placeholderTextColor={activeColors.textTertiary || '#94A3B8'}
           />
@@ -604,15 +604,34 @@ export default function SettingsScreen({ navigation }) {
           </TouchableOpacity>
 
           {/* Log Out All Devices */}
-          <TouchableOpacity onPress={handleLogoutAll} style={styles.logoutAllBtn}>
-            <Feather name="shield" size={16} color="#0284C7" style={{ marginRight: 6 }} />
-            <Text style={styles.logoutAllText}>Log Out of All Devices</Text>
+          <TouchableOpacity
+            onPress={handleLogoutAll}
+            style={[
+              styles.logoutAllBtn,
+              {
+                backgroundColor: isDark ? '#1E293B' : '#F0F9FF',
+                borderColor: isDark ? 'rgba(56, 189, 248, 0.35)' : '#BAE6FD',
+              },
+            ]}
+          >
+            <Feather name="shield" size={16} color={isDark ? '#38BDF8' : '#0284C7'} style={{ marginRight: 6 }} />
+            <Text style={[styles.logoutAllText, { color: isDark ? '#38BDF8' : '#0284C7' }]}>Log Out of All Devices</Text>
           </TouchableOpacity>
 
           {/* Export Data */}
-          <TouchableOpacity onPress={() => setShowExportModal(true)} style={[styles.logoutAllBtn, { marginTop: 8 }]}>
-            <Feather name="download" size={16} color="#059669" style={{ marginRight: 6 }} />
-            <Text style={[styles.logoutAllText, { color: '#059669' }]}>Export My Data (GDPR / Privacy)</Text>
+          <TouchableOpacity
+            onPress={() => setShowExportModal(true)}
+            style={[
+              styles.logoutAllBtn,
+              {
+                marginTop: 8,
+                backgroundColor: isDark ? '#1E293B' : '#ECFDF5',
+                borderColor: isDark ? 'rgba(52, 211, 153, 0.35)' : '#A7F3D0',
+              },
+            ]}
+          >
+            <Feather name="download" size={16} color={isDark ? '#34D399' : '#059669'} style={{ marginRight: 6 }} />
+            <Text style={[styles.logoutAllText, { color: isDark ? '#34D399' : '#059669' }]}>Export My Data (GDPR / Privacy)</Text>
           </TouchableOpacity>
         </View>
 

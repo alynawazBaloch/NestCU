@@ -13,14 +13,14 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import { Image as ExpoImage } from 'expo-image';
 import api from '../../utils/api';
-import { colors, typography, radii, shadows, getTheme } from '../../theme';
+import { typography, radii, shadows } from '../../theme';
+import { useTheme } from '../../context/ThemeContext';
 import { useAuthStore } from '../../store/authStore';
 import { triggerHaptic } from '../../utils/haptics';
 
 export default function NotificationsScreen({ navigation }) {
-  const { isDark, setUnreadNotificationsCount } = useAuthStore();
-  const theme = getTheme(isDark);
-  const activeColors = theme.colors;
+  const setUnreadNotificationsCount = useAuthStore((s) => s.setUnreadNotificationsCount);
+  const { isDark, colors: activeColors } = useTheme();
 
   const [notifications, setNotifications] = useState([]);
   const [loading, setLoading] = useState(true);

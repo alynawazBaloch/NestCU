@@ -154,6 +154,12 @@ const userSchema = new mongoose.Schema({
     type: Number,
     default: 0
   },
+  preferences: {
+    darkMode: {
+      type: Boolean,
+      default: false
+    }
+  },
   roommateProfile: {
     isLooking: { type: Boolean, default: false },
     cleanliness: { 

@@ -14,6 +14,7 @@ import Animated, { FadeInDown } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';
 import * as LocalAuthentication from 'expo-local-authentication';
 import { colors, typography, spacing, radii, shadows } from '../../theme';
+import { useTheme } from '../../context/ThemeContext';
 import AnimatedInput from '../../components/animated/AnimatedInput';
 import AnimatedButton from '../../components/animated/AnimatedButton';
 import ShakeWrapper from '../../components/animated/ShakeWrapper';
@@ -25,6 +26,7 @@ import Svg, { Path, Circle } from 'react-native-svg';
 
 export default function LoginScreen({ navigation, route }) {
   const insets = useSafeAreaInsets();
+  const { colors: activeColors } = useTheme();
   const { setAuth, setPendingEmail } = useAuthStore();
   const toastRef = useRef(null);
   
@@ -254,11 +256,11 @@ export default function LoginScreen({ navigation, route }) {
   };
 
   return (
-    <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
+    <SafeAreaView style={[styles.container, { backgroundColor: activeColors.background }]} edges={['top', 'bottom']}>
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         keyboardVerticalOffset={Platform.OS === 'ios' ? 40 : 0}
-        style={styles.container}
+        style={[styles.container, { backgroundColor: activeColors.background }]}
       >
         <ScrollView
           contentContainerStyle={[
@@ -268,27 +270,27 @@ export default function LoginScreen({ navigation, route }) {
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
-        <Animated.View entering={FadeInDown.springify()} style={styles.formContainer}>
+        <Animated.View entering={FadeInDown.springify()} style={[styles.formContainer, { backgroundColor: activeColors.card, borderWidth: 1, borderColor: activeColors.border }]}>
           {/* Logo */}
           <View style={styles.logoContainer}>
             <Svg width={55} height={55} viewBox="0 0 100 100" fill="none">
               <Path 
                 d="M15 45 C 15 20, 85 20, 85 45 C 85 75, 55 90, 50 90 C 45 90, 15 75, 15 45 Z" 
-                stroke={colors.primary} 
+                stroke={activeColors.primary} 
                 strokeWidth="8" 
                 strokeLinejoin="round"
               />
-              <Circle cx="38" cy="50" r="8" fill={colors.primary} />
-              <Circle cx="50" cy="45" r="9" fill={colors.primary} />
-              <Circle cx="62" cy="52" r="8" fill={colors.primary} />
-              <Path d="M25 72 L75 72" stroke={colors.primary} strokeWidth="5" strokeLinecap="round" />
+              <Circle cx="38" cy="50" r="8" fill={activeColors.primary} />
+              <Circle cx="50" cy="45" r="9" fill={activeColors.primary} />
+              <Circle cx="62" cy="52" r="8" fill={activeColors.primary} />
+              <Path d="M25 72 L75 72" stroke={activeColors.primary} strokeWidth="5" strokeLinecap="round" />
             </Svg>
-            <Text style={styles.logoText}>NestCU</Text>
+            <Text style={[styles.logoText, { color: activeColors.text }]}>NestCU</Text>
           </View>
 
           {/* Heading */}
-          <Text style={styles.heading}>Welcome Back</Text>
-          <Text style={styles.subtext}>Log in to access your campus portal</Text>
+          <Text style={[styles.heading, { color: activeColors.text }]}>Welcome Back</Text>
+          <Text style={[styles.subtext, { color: activeColors.textSecondary }]}>Log in to access your campus portal</Text>
 
           {/* Fields */}
           <View style={styles.fields}>
@@ -321,7 +323,7 @@ export default function LoginScreen({ navigation, route }) {
                 style={styles.eyeToggle} 
                 onPress={() => setShowPassword(!showPassword)}
               >
-                <Feather name={showPassword ? "eye-off" : "eye"} size={20} color={colors.textSecondary} />
+                <Feather name={showPassword ? "eye-off" : "eye"} size={20} color={activeColors.textSecondary} />
               </TouchableOpacity>
             </View>
 
@@ -346,9 +348,9 @@ export default function LoginScreen({ navigation, route }) {
             {hasBiometrics && (
               <View style={styles.biometricSection}>
                 <View style={styles.dividerContainer}>
-                  <View style={styles.dividerLine} />
-                  <Text style={styles.dividerText}>or</Text>
-                  <View style={styles.dividerLine} />
+                  <View style={[styles.dividerLine, { backgroundColor: activeColors.border }]} />
+                  <Text style={[styles.dividerText, { color: activeColors.textSecondary }]}>or</Text>
+                  <View style={[styles.dividerLine, { backgroundColor: activeColors.border }]} />
                 </View>
 
                 <TouchableOpacity 
@@ -356,7 +358,7 @@ export default function LoginScreen({ navigation, route }) {
                   onPress={handleBiometricAuth}
                   activeOpacity={0.8}
                 >
-                  <Feather name="aperture" size={32} color={colors.primary} />
+                  <Feather name="aperture" size={32} color={activeColors.primary} />
                   <Text style={styles.bioButtonText}>Log in with biometrics</Text>
                 </TouchableOpacity>
               </View>
@@ -367,8 +369,8 @@ export default function LoginScreen({ navigation, route }) {
               style={styles.registerLink} 
               onPress={() => navigation.navigate('Register')}
             >
-              <Text style={styles.registerLinkText}>
-                New student? <Text style={{ color: colors.primary, fontWeight: '700' }}>Register here</Text>
+              <Text style={[styles.registerLinkText, { color: activeColors.textSecondary }]}>
+                New student? <Text style={{ color: activeColors.primary, fontWeight: '700' }}>Register here</Text>
               </Text>
             </TouchableOpacity>
           </View>

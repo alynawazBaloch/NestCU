@@ -42,11 +42,20 @@ export const useAuthStore = create((set, get) => ({
 
     hydrationPromise = (async () => {
       try {
-        const [accessToken, refreshToken, cachedStr] = await Promise.all([
+        const [accessToken, refreshToken, cachedStr, storedTheme, legacyTheme] = await Promise.all([
           getToken('nestcu_access_token'),
           getToken('nestcu_refresh_token'),
           AsyncStorage.getItem('nestcu_cached_user'),
+          AsyncStorage.getItem('@nestcu_theme'),
+          AsyncStorage.getItem('nestcu_theme_is_dark'),
         ]);
+
+        const resolvedDark =
+          storedTheme === 'dark' || storedTheme === 'light'
+            ? storedTheme === 'dark'
+            : legacyTheme === 'true'
+              ? true
+              : get().isDark;
 
         let cachedUser = null;
         if (cachedStr) {
@@ -61,6 +70,7 @@ export const useAuthStore = create((set, get) => ({
         set({
           user: cachedUser || get().user,
           isAuthenticated: hasSession || Boolean(get().user),
+          isDark: Boolean(resolvedDark),
           isHydrated: true,
         });
 
@@ -211,6 +221,14 @@ export const useAuthStore = create((set, get) => ({
     });
   },
 
-  toggleTheme: () => set((state) => ({ isDark: !state.isDark })),
-  setTheme: (isDark) => set({ isDark }),
+  toggleTheme: () => {
+    const nextDark = !get().isDark;
+    set({ isDark: nextDark });
+    AsyncStorage.setItem('@nestcu_theme', nextDark ? 'dark' : 'light').catch(() => {});
+  },
+  setTheme: (isDark) => {
+    const resolved = Boolean(isDark);
+    set({ isDark: resolved });
+    AsyncStorage.setItem('@nestcu_theme', resolved ? 'dark' : 'light').catch(() => {});
+  },
 }));

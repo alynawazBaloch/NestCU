@@ -15,7 +15,8 @@ import { useFocusEffect } from '@react-navigation/native';
 import Animated, { FadeInUp, useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';
 import { colors, typography, spacing, radii, shadows } from '../../theme';
-import api from '../../utils/api';
+import { useTheme } from '../../context/ThemeContext';
+import api, { isRequestCanceled, retryOnNetworkError } from '../../utils/api';
 import { fetchWithCache } from '../../utils/queryCache';
 import FilterChip from '../../components/animated/FilterChip';
 import SkeletonShimmer from '../../components/animated/SkeletonShimmer';
@@ -61,8 +62,10 @@ function WishlistButton({ isSaved, onPress }) {
 }
 
 export default function BookMarketplaceScreen({ navigation }) {
+  const { isDark, colors: activeColors } = useTheme();
   const toastRef = useRef(null);
   const filterSheetRef = useRef(null);
+  const abortControllerRef = useRef(null);
 
   const [books, setBooks] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -92,17 +95,27 @@ export default function BookMarketplaceScreen({ navigation }) {
   };
 
   const fetchBooks = useCallback(async () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     const url = `/books?semester=${selectedSemester}&condition=${selectedCondition}&exchangeOnly=${exchangeOnly}&isBundle=${isBundleOnly}&q=${encodeURIComponent(search)}`;
     let hadCache = false;
     try {
       await fetchWithCache(
         `books:${url}`,
         async () => {
-          const response = await api.get(url);
+          const response = await retryOnNetworkError(
+            () => api.get(url, { signal: controller.signal }),
+            { retries: 1, delayMs: 800, signal: controller.signal }
+          );
           return response.data.books || [];
         },
         {
           onData: (list, { fromCache }) => {
+            if (controller.signal.aborted) return;
             if (fromCache) hadCache = true;
             setBooks(Array.isArray(list) ? list : []);
             setLoading(false);
@@ -111,12 +124,15 @@ export default function BookMarketplaceScreen({ navigation }) {
       );
       fetchSavedBooks();
     } catch (e) {
+      if (isRequestCanceled(e) || controller.signal.aborted) return;
       console.error(e);
       if (!hadCache) {
         toastRef.current?.show('Failed to fetch books', 'error');
       }
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+      }
     }
   }, [selectedSemester, selectedCondition, exchangeOnly, isBundleOnly, search]);
 
@@ -127,6 +143,11 @@ export default function BookMarketplaceScreen({ navigation }) {
   useFocusEffect(
     useCallback(() => {
       fetchBooks();
+      return () => {
+        if (abortControllerRef.current) {
+          abortControllerRef.current.abort();
+        }
+      };
     }, [fetchBooks])
   );
 
@@ -191,16 +212,19 @@ export default function BookMarketplaceScreen({ navigation }) {
   const conditions = ['Like New', 'Good', 'Fair', 'Poor'];
 
   return (
-    <SafeAreaView style={styles.container}>
+    <SafeAreaView style={[styles.container, { backgroundColor: activeColors.background }]}>
       {/* Header */}
-      <View style={styles.header}>
+      <View style={[styles.header, { backgroundColor: activeColors.surface, borderBottomColor: activeColors.border }]}>
         <TouchableOpacity onPress={() => navigation.canGoBack() ? navigation.goBack() : navigation.navigate('MainTab')} style={styles.backBtn} hitSlop={10}>
-          <Feather name="arrow-left" size={24} color={colors.text} />
+          <Feather name="arrow-left" size={24} color={activeColors.text} />
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>Books Marketplace</Text>
-        <TouchableOpacity onPress={() => navigation.navigate('MyBookListings')} style={styles.myListingsBtn}>
-          <Feather name="book" size={16} color={colors.primary} />
-          <Text style={styles.myListingsBtnText}>My Books</Text>
+        <Text style={[styles.headerTitle, { color: activeColors.text }]}>Books Marketplace</Text>
+        <TouchableOpacity
+          onPress={() => navigation.navigate('MyBookListings')}
+          style={[styles.myListingsBtn, isDark && { backgroundColor: 'rgba(37, 99, 235, 0.2)' }]}
+        >
+          <Feather name="book" size={16} color={activeColors.primary} />
+          <Text style={[styles.myListingsBtnText, { color: activeColors.primary }]}>My Books</Text>
         </TouchableOpacity>
       </View>
 
@@ -216,7 +240,7 @@ export default function BookMarketplaceScreen({ navigation }) {
       </View>
 
       {/* Filter Row */}
-      <View style={styles.filtersRow}>
+      <View style={[styles.filtersRow, { backgroundColor: activeColors.surface, borderBottomColor: activeColors.border }]}>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filtersScroll}>
           <FilterChip 
             label={selectedSemester ? `Sem ${selectedSemester}` : "Semester"} 
@@ -241,11 +265,11 @@ export default function BookMarketplaceScreen({ navigation }) {
 
           {/* Price Alert / Save Search Button */}
           <TouchableOpacity 
-            style={styles.alertChip}
+            style={[styles.alertChip, isDark && { backgroundColor: 'rgba(37, 99, 235, 0.2)' }]}
             onPress={() => setAlertModalVisible(true)}
           >
-            <Feather name="bell" size={13} color={colors.primary} />
-            <Text style={styles.alertChipText}>Set Alert</Text>
+            <Feather name="bell" size={13} color={activeColors.primary} />
+            <Text style={[styles.alertChipText, { color: activeColors.primary }]}>Set Alert</Text>
           </TouchableOpacity>
 
           {hasActiveFilters && (
@@ -264,11 +288,11 @@ export default function BookMarketplaceScreen({ navigation }) {
         </View>
       ) : books.length === 0 ? (
         <View style={styles.emptyContainer}>
-          <Feather name="book-open" size={60} color={colors.textTertiary} />
-          <Text style={styles.emptyTitle}>
+          <Feather name="book-open" size={60} color={activeColors.textTertiary} />
+          <Text style={[styles.emptyTitle, { color: activeColors.text }]}>
             {hasActiveFilters ? "No matching books found" : "No textbooks listed yet"}
           </Text>
-          <Text style={styles.emptyText}>
+          <Text style={[styles.emptyText, { color: activeColors.textSecondary }]}>
             {hasActiveFilters 
               ? "Try adjusting or clearing your filters to see more listings." 
               : "Be the first student to list a textbook or bundle on campus!"}
@@ -294,7 +318,7 @@ export default function BookMarketplaceScreen({ navigation }) {
           numColumns={2}
           columnWrapperStyle={styles.columnWrapper}
           contentContainerStyle={styles.gridContent}
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} />}
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={activeColors.primary} />}
           renderItem={({ item, index }) => {
             const isSaved = savedBookIds.has(item._id);
             const condColor = CONDITION_COLORS[item.condition] || CONDITION_COLORS['Good'];
@@ -306,7 +330,7 @@ export default function BookMarketplaceScreen({ navigation }) {
               >
                 <TouchableOpacity 
                   activeOpacity={0.9} 
-                  style={styles.bookCard}
+                  style={[styles.bookCard, { backgroundColor: activeColors.card, borderColor: activeColors.border }]}
                   onPress={() => navigation.navigate('BookDetail', { id: item._id })}
                 >
                   {/* Typographic / Photo Cover */}
@@ -328,13 +352,13 @@ export default function BookMarketplaceScreen({ navigation }) {
 
                   {/* Info Section */}
                   <View style={styles.infoCol}>
-                    <Text style={styles.bookTitle} numberOfLines={2}>{item.title}</Text>
-                    <Text style={styles.bookAuthor} numberOfLines={1}>by {item.author}</Text>
+                    <Text style={[styles.bookTitle, { color: activeColors.text }]} numberOfLines={2}>{item.title}</Text>
+                    <Text style={[styles.bookAuthor, { color: activeColors.textSecondary }]} numberOfLines={1}>by {item.author}</Text>
                     
                     <View style={styles.badgesRow}>
                       {item.semester && (
-                        <View style={styles.semesterBadge}>
-                          <Text style={styles.semesterBadgeText}>Sem {item.semester}</Text>
+                        <View style={[styles.semesterBadge, isDark && { backgroundColor: 'rgba(37, 99, 235, 0.2)' }]}>
+                          <Text style={[styles.semesterBadgeText, { color: activeColors.primary }]}>Sem {item.semester}</Text>
                         </View>
                       )}
                       <View style={[styles.conditionBadge, { backgroundColor: condColor.bg, borderColor: condColor.border }]}>
@@ -364,20 +388,24 @@ export default function BookMarketplaceScreen({ navigation }) {
 
       {/* Filter Bottom Sheet */}
       <BottomSheet ref={filterSheetRef} title="Filter Textbooks">
-        <Text style={styles.sheetSectionTitle}>Filter by Semester</Text>
+        <Text style={[styles.sheetSectionTitle, { color: activeColors.textSecondary }]}>Filter by Semester</Text>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.horizontalOptions}>
           {semesters.map(sem => (
             <TouchableOpacity 
               key={sem} 
-              style={[styles.optionChip, selectedSemester === sem && styles.optionChipActive]}
+              style={[
+                styles.optionChip,
+                { backgroundColor: activeColors.surfaceAlt, borderColor: activeColors.border },
+                selectedSemester === sem && styles.optionChipActive,
+              ]}
               onPress={() => setSelectedSemester(selectedSemester === sem ? '' : sem)}
             >
-              <Text style={[styles.optionChipText, selectedSemester === sem && styles.optionChipTextActive]}>Sem {sem}</Text>
+              <Text style={[styles.optionChipText, { color: activeColors.textSecondary }, selectedSemester === sem && styles.optionChipTextActive]}>Sem {sem}</Text>
             </TouchableOpacity>
           ))}
         </ScrollView>
 
-        <Text style={styles.sheetSectionTitle}>Filter by Condition</Text>
+        <Text style={[styles.sheetSectionTitle, { color: activeColors.textSecondary }]}>Filter by Condition</Text>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.horizontalOptions}>
           {conditions.map(cond => {
             const isSelected = selectedCondition === cond;
@@ -386,12 +414,13 @@ export default function BookMarketplaceScreen({ navigation }) {
               <TouchableOpacity 
                 key={cond} 
                 style={[
-                  styles.optionChip, 
+                  styles.optionChip,
+                  { backgroundColor: activeColors.surfaceAlt, borderColor: activeColors.border },
                   isSelected && { backgroundColor: condColor.bg, borderColor: condColor.border }
                 ]}
                 onPress={() => setSelectedCondition(isSelected ? '' : cond)}
               >
-                <Text style={[styles.optionChipText, isSelected && { color: condColor.text, fontWeight: '700' }]}>{cond}</Text>
+                <Text style={[styles.optionChipText, { color: activeColors.textSecondary }, isSelected && { color: condColor.text, fontWeight: '700' }]}>{cond}</Text>
               </TouchableOpacity>
             );
           })}
@@ -407,34 +436,34 @@ export default function BookMarketplaceScreen({ navigation }) {
       {/* Saved Search / Price Alert Modal */}
       <Modal visible={alertModalVisible} transparent animationType="fade">
         <View style={styles.modalOverlay}>
-          <View style={styles.alertModalCard}>
+          <View style={[styles.alertModalCard, { backgroundColor: activeColors.card, borderWidth: 1, borderColor: activeColors.border }]}>
             <View style={styles.alertModalHeader}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                <Feather name="bell" size={20} color={colors.primary} />
-                <Text style={styles.alertModalTitle}>Save Search & Price Alert</Text>
+                <Feather name="bell" size={20} color={activeColors.primary} />
+                <Text style={[styles.alertModalTitle, { color: activeColors.text }]}>Save Search & Price Alert</Text>
               </View>
               <TouchableOpacity onPress={() => setAlertModalVisible(false)} style={{ padding: 4 }}>
-                <Feather name="x" size={20} color={colors.text} />
+                <Feather name="x" size={20} color={activeColors.text} />
               </TouchableOpacity>
             </View>
 
-            <Text style={styles.alertModalSub}>
+            <Text style={[styles.alertModalSub, { color: activeColors.textSecondary }]}>
               Get instant push notifications whenever a student lists a book matching these criteria:
             </Text>
 
-            <View style={styles.criteriaCard}>
-              <Text style={styles.criteriaText}>• Search: {search || 'Any textbook'}</Text>
-              {selectedSemester && <Text style={styles.criteriaText}>• Semester: {selectedSemester}</Text>}
-              {selectedCondition && <Text style={styles.criteriaText}>• Condition: {selectedCondition}</Text>}
+            <View style={[styles.criteriaCard, { backgroundColor: activeColors.surfaceAlt }]}>
+              <Text style={[styles.criteriaText, { color: activeColors.text }]}>• Search: {search || 'Any textbook'}</Text>
+              {selectedSemester && <Text style={[styles.criteriaText, { color: activeColors.text }]}>• Semester: {selectedSemester}</Text>}
+              {selectedCondition && <Text style={[styles.criteriaText, { color: activeColors.text }]}>• Condition: {selectedCondition}</Text>}
             </View>
 
             <TextInput
-              style={styles.alertInput}
+              style={[styles.alertInput, { backgroundColor: activeColors.inputBg, borderColor: activeColors.border, color: activeColors.text }]}
               placeholder="Maximum Price (PKR, optional)"
               value={alertMaxPrice}
               onChangeText={setAlertMaxPrice}
               keyboardType="numeric"
-              placeholderTextColor={colors.textTertiary}
+              placeholderTextColor={activeColors.textTertiary}
             />
 
             <AnimatedButton

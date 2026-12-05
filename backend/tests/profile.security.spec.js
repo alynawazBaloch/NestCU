@@ -606,4 +606,32 @@ test.describe('Profile, Settings & Notifications Deep-Dive Security Suite', () =
     // Verify rides contains User A's completed ride
     expect(data.listings.rides.length).toBe(1);
   });
+
+  test('15. ✅ PATCH /api/profile/preferences updates darkMode boolean and rejects invalid values', async ({ request }) => {
+    const resInvalid = await request.patch('/api/profile/preferences', {
+      headers: { Authorization: `Bearer ${tokenA}` },
+      data: { darkMode: 'yes' }
+    });
+    expect(resInvalid.status()).toBe(400);
+
+    const resEnable = await request.patch('/api/profile/preferences', {
+      headers: { Authorization: `Bearer ${tokenA}` },
+      data: { darkMode: true }
+    });
+    expect(resEnable.status()).toBe(200);
+    const bodyEnable = await resEnable.json();
+    expect(bodyEnable.darkMode).toBe(true);
+    expect(bodyEnable.preferences?.darkMode).toBe(true);
+
+    const freshUserAfterEnable = await User.findById(userA._id);
+    expect(freshUserAfterEnable.preferences?.darkMode).toBe(true);
+
+    const resDisable = await request.patch('/api/profile/preferences', {
+      headers: { Authorization: `Bearer ${tokenA}` },
+      data: { darkMode: false }
+    });
+    expect(resDisable.status()).toBe(200);
+    const bodyDisable = await resDisable.json();
+    expect(bodyDisable.darkMode).toBe(false);
+  });
 });

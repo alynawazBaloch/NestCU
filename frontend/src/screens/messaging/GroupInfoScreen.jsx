@@ -15,7 +15,8 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Feather, Ionicons } from '@expo/vector-icons';
 import { Image as ExpoImage } from 'expo-image';
-import { colors, radii, getTheme } from '../../theme';
+import { colors, radii } from '../../theme';
+import { useTheme } from '../../context/ThemeContext';
 import api, { resolveMediaUrl } from '../../utils/api';
 import { pickImageFromGallery, appendAssetToFormData, isLocalImageAsset } from '../../utils/imagePicker';
 import { invalidateCache } from '../../utils/queryCache';
@@ -26,8 +27,8 @@ const toIdStr = (v) => (v?._id || v)?.toString() || '';
 
 export default function GroupInfoScreen({ route, navigation }) {
   const { conversationId, initialConversation } = route.params || {};
-  const { user: currentUser, isDark } = useAuthStore();
-  const activeColors = getTheme(isDark).colors;
+  const currentUser = useAuthStore((s) => s.user);
+  const { isDark, colors: activeColors } = useTheme();
   const { on, off, joinRoom } = useSocket();
 
   const myId = toIdStr(currentUser?._id || currentUser?.id);
@@ -378,9 +379,9 @@ export default function GroupInfoScreen({ route, navigation }) {
     );
   };
 
-  const pageBg = isDark ? activeColors.background : '#F8FAFC';
-  const cardBg = isDark ? activeColors.surfaceAlt : '#FFFFFF';
-  const cardBorder = isDark ? activeColors.border : '#E2E8F0';
+  const pageBg = activeColors.background;
+  const cardBg = activeColors.card;
+  const cardBorder = activeColors.border;
   const groupAvatarUri = resolveMediaUrl(group?.groupAvatar);
 
   if (loading) {

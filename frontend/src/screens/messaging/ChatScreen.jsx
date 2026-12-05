@@ -20,7 +20,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import Animated, { FadeInRight, FadeInLeft, FadeInDown } from 'react-native-reanimated';
 import { Feather, Ionicons } from '@expo/vector-icons';
 import { Image as ExpoImage } from 'expo-image';
-import { colors, spacing, typography, radii, shadows, getTheme } from '../../theme';
+import { colors, spacing, typography, radii, shadows } from '../../theme';
+import { useTheme } from '../../context/ThemeContext';
 import api, { resolveMediaUrl } from '../../utils/api';
 import { pickImageFromGallery, appendAssetToFormData, isLocalImageAsset } from '../../utils/imagePicker';
 import { invalidateCache } from '../../utils/queryCache';
@@ -44,9 +45,7 @@ export default function ChatScreen({ route, navigation }) {
   const { conversationId, recipientId, recipientName, recipientAvatar, context, conversation: initialConversation } = route.params || {};
   const insets = useSafeAreaInsets();
   const currentUser = useAuthStore(state => state.user);
-  const isDark = useAuthStore(state => state.isDark);
-  const theme = getTheme(isDark);
-  const activeColors = theme.colors;
+  const { isDark, colors: activeColors } = useTheme();
   const { joinRoom, leaveRoom, on, off, emit, isConnected } = useSocket();
 
   const [loading, setLoading] = useState(true);
@@ -880,9 +879,9 @@ export default function ChatScreen({ route, navigation }) {
 
       {/* Module Context Chip Banner OR Outgoing Message Request Notice */}
       {isOutgoingMessageRequest ? (
-        <View style={styles.outgoingReqBanner}>
-          <Feather name="clock" size={14} color="#1D4ED8" />
-          <Text style={styles.outgoingReqText}>
+        <View style={[styles.outgoingReqBanner, isDark && { backgroundColor: 'rgba(37, 99, 235, 0.16)', borderBottomColor: 'rgba(59, 130, 246, 0.35)' }]}>
+          <Feather name="clock" size={14} color={isDark ? '#93C5FD' : '#1D4ED8'} />
+          <Text style={[styles.outgoingReqText, isDark && { color: '#BFDBFE' }]}>
             Message request sent — waiting for {recipientName || 'student'} to accept.
           </Text>
         </View>
@@ -890,9 +889,9 @@ export default function ChatScreen({ route, navigation }) {
 
       {/* Quick Add Friend Shortcut Banner for non-friends */}
       {!isGroup && peerFriendshipStatus === 'none' && !friendBannerDismissed && resolvedOtherId ? (
-        <View style={styles.quickFriendBanner}>
-          <Ionicons name="person-add-outline" size={14} color="#1D4ED8" />
-          <Text style={styles.quickFriendBannerText} numberOfLines={2}>
+        <View style={[styles.quickFriendBanner, { backgroundColor: activeColors.surfaceAlt, borderBottomColor: activeColors.border }]}>
+          <Ionicons name="person-add-outline" size={14} color={isDark ? '#60A5FA' : '#1D4ED8'} />
+          <Text style={[styles.quickFriendBannerText, { color: activeColors.textSecondary }]} numberOfLines={2}>
             Not friends yet · Add {displayRecipientName.split(' ')[0]} as a friend to unlock group invites & direct inbox
           </Text>
           <TouchableOpacity
@@ -907,7 +906,7 @@ export default function ChatScreen({ route, navigation }) {
             onPress={() => setFriendBannerDismissed(true)}
             hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
           >
-            <Feather name="x" size={15} color="#64748B" />
+            <Feather name="x" size={15} color={activeColors.textSecondary} />
           </TouchableOpacity>
         </View>
       ) : null}
@@ -921,7 +920,7 @@ export default function ChatScreen({ route, navigation }) {
             </Text>
           </View>
           {context.subject && (
-            <Text style={styles.contextBannerSubject} numberOfLines={1}>
+            <Text style={[styles.contextBannerSubject, { color: activeColors.text }]} numberOfLines={1}>
               {context.subject}
             </Text>
           )}
@@ -934,7 +933,7 @@ export default function ChatScreen({ route, navigation }) {
           <View style={styles.safetyTipRow}>
             <Text style={styles.safetyTipIcon}>💡</Text>
             <View style={{ flex: 1 }}>
-              <Text style={styles.safetyTipText}>
+              <Text style={[styles.safetyTipText, { color: activeColors.text }]}>
                 For your safety, consider meeting at a public campus location like the library or cafeteria to exchange items.
               </Text>
             </View>
